@@ -577,7 +577,7 @@ class HomeViewModel : ViewModel() {
                 }
             } else if (api == null) {
                 val fallbackApi = apis.withLock {
-                    apis.firstOrNull { it.name == "Archive Cinema" && it.hasMainPage }
+                    apis.firstOrNull { it.name == "Desi Classic Cinema" && it.hasMainPage }
                         ?: apis.firstOrNull { it.hasMainPage }
                 }
                 if (fallbackApi != null) {

@@ -11,18 +11,10 @@ import com.lagradost.cloudstream3.MainAPI
 object BuiltInProviders {
     private val providers: List<MainAPI> by lazy {
         listOf(
-            ArchiveCinemaProvider(),
             IndianClassicCinemaProvider(),
-            DailymotionFreeProvider(),
-            OdyseeCinemaProvider(),
             RareAnimeVaultProvider(),
-            ClassicTvSeriesProvider(),
-            RetroToonsProvider(),
             FreeLiveTvProvider(),
             WorldLiveSportsTvProvider(),
-            PeerTubeCinemaProvider(),
-            NasaVideoProvider(),
-            WikimediaFilmsProvider(),
         )
     }
 

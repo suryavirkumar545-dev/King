@@ -5,9 +5,12 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainActivity
+import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.net.InetAddress
 import java.net.URI
 import java.util.Locale
@@ -32,6 +35,32 @@ data class UserCustomWebsite(
     @SerialName("url") val url: String,
     @SerialName("type") val type: CustomWebsiteType = CustomWebsiteType.WEB_BOOKMARK,
     @SerialName("createdAt") val createdAt: Long = System.currentTimeMillis(),
+    @SerialName("isEnabled") val isEnabled: Boolean = true,
+    @SerialName("isPinned") val isPinned: Boolean = false,
+    @SerialName("language") val language: String = "en",
+    @SerialName("customUserAgent") val customUserAgent: String = "",
+    @SerialName("customCookie") val customCookie: String = "",
+    @SerialName("customSearchUrl") val customSearchUrl: String = "",
+    @SerialName("lastItemCount") val lastItemCount: Int = -1,
+    @SerialName("lastLatencyMs") val lastLatencyMs: Long = -1L,
+    @SerialName("lastStatusMessage") val lastStatusMessage: String = "",
+    @SerialName("lastTestedAt") val lastTestedAt: Long = 0L,
+)
+
+@Serializable
+private data class CustomWebsitesBackupEnvelope(
+    @SerialName("version") val version: Int = 1,
+    @SerialName("exportedAt") val exportedAt: Long = System.currentTimeMillis(),
+    @SerialName("websites") val websites: List<UserCustomWebsite> = emptyList()
+)
+
+data class SiteTestResult(
+    val success: Boolean,
+    val itemCount: Int,
+    val sectionCount: Int,
+    val latencyMs: Long,
+    val message: String,
+    val sampleTitles: List<String> = emptyList()
 )
 
 sealed class UrlValidationResult {
@@ -41,15 +70,30 @@ sealed class UrlValidationResult {
 
 /**
  * Manages user-added custom websites stored locally in Settings and syncs
- * all custom websites (Web, M3U, and RSS) dynamically into [APIHolder] so they appear
+ * all enabled custom websites (Web, M3U, and RSS) dynamically into [APIHolder] so they appear
  * in Home & Search Sources just like regular extensions.
  */
 object CustomWebsiteManager {
     private const val STORAGE_KEY = "USER_CUSTOM_WEBSITES_V1"
     internal const val CUSTOM_WEBSITE_PLUGIN_TAG = "__custom_user_website__"
 
+    private val backupJson = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        encodeDefaults = true
+        isLenient = true
+    }
+
     fun getWebsites(): List<UserCustomWebsite> {
         return getKey<Array<UserCustomWebsite>>(STORAGE_KEY)?.toList() ?: emptyList()
+    }
+
+    fun getSortedWebsites(): List<UserCustomWebsite> {
+        return getWebsites().sortedWith(
+            compareByDescending<UserCustomWebsite> { it.isPinned }
+                .thenByDescending { it.isEnabled }
+                .thenByDescending { it.createdAt }
+        )
     }
 
     fun saveWebsites(websites: List<UserCustomWebsite>, notifyListeners: Boolean = true) {
@@ -61,7 +105,13 @@ object CustomWebsiteManager {
         name: String,
         url: String,
         type: CustomWebsiteType,
-        existingId: String? = null
+        existingId: String? = null,
+        language: String = "en",
+        customUserAgent: String = "",
+        customCookie: String = "",
+        customSearchUrl: String = "",
+        isEnabled: Boolean? = null,
+        isPinned: Boolean? = null
     ): Result<UserCustomWebsite> {
         val cleanName = name.trim()
         if (cleanName.isBlank()) {
@@ -75,8 +125,15 @@ object CustomWebsiteManager {
             is UrlValidationResult.Invalid -> return Result.failure(IllegalArgumentException(validated.reason))
         }
 
+        val cleanLang = language.trim().lowercase(Locale.ROOT).ifBlank { "en" }
+        val cleanUa = customUserAgent.trim()
+        val cleanCookie = customCookie.trim()
+        val cleanSearch = customSearchUrl.trim()
+
         val current = getWebsites().toMutableList()
-        val previousName = existingId?.let { id -> current.firstOrNull { it.id == id }?.name }
+        val existing = existingId?.let { id -> current.firstOrNull { it.id == id } }
+        val previousName = existing?.name
+
         val entry = if (existingId != null) {
             val idx = current.indexOfFirst { it.id == existingId }
             val updated = UserCustomWebsite(
@@ -84,7 +141,17 @@ object CustomWebsiteManager {
                 name = cleanName,
                 url = normalizedUrl,
                 type = type,
-                createdAt = current.getOrNull(idx)?.createdAt ?: System.currentTimeMillis()
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                isEnabled = isEnabled ?: existing?.isEnabled ?: true,
+                isPinned = isPinned ?: existing?.isPinned ?: false,
+                language = cleanLang,
+                customUserAgent = cleanUa,
+                customCookie = cleanCookie,
+                customSearchUrl = cleanSearch,
+                lastItemCount = if (existing?.url == normalizedUrl) existing.lastItemCount else -1,
+                lastLatencyMs = if (existing?.url == normalizedUrl) existing.lastLatencyMs else -1L,
+                lastStatusMessage = if (existing?.url == normalizedUrl) existing.lastStatusMessage else "",
+                lastTestedAt = if (existing?.url == normalizedUrl) existing.lastTestedAt else 0L,
             )
             if (idx >= 0) current[idx] = updated else current.add(0, updated)
             updated
@@ -94,21 +161,29 @@ object CustomWebsiteManager {
                 name = cleanName,
                 url = normalizedUrl,
                 type = type,
-                createdAt = System.currentTimeMillis()
+                createdAt = System.currentTimeMillis(),
+                isEnabled = isEnabled ?: true,
+                isPinned = isPinned ?: false,
+                language = cleanLang,
+                customUserAgent = cleanUa,
+                customCookie = cleanCookie,
+                customSearchUrl = cleanSearch,
             )
             current.add(0, created)
             created
         }
 
-        // If user previously customized Search source filters, automatically include the new/renamed custom source
+        // Automatically include the new/renamed active custom source in search filters
         runCatching {
             val selectedSearch = DataStoreHelper.searchPreferenceProviders.toMutableList()
             if (selectedSearch.isNotEmpty()) {
                 if (previousName != null && previousName != cleanName) {
                     selectedSearch.remove(previousName)
                 }
-                if (!selectedSearch.contains(cleanName)) {
+                if (entry.isEnabled && !selectedSearch.contains(cleanName)) {
                     selectedSearch.add(cleanName)
+                } else if (!entry.isEnabled) {
+                    selectedSearch.remove(cleanName)
                 }
                 DataStoreHelper.searchPreferenceProviders = selectedSearch
             }
@@ -119,6 +194,57 @@ object CustomWebsiteManager {
 
         saveWebsites(current, notifyListeners = true)
         return Result.success(entry)
+    }
+
+    fun toggleEnabled(id: String): UserCustomWebsite? {
+        val current = getWebsites().toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return null
+        val updated = current[idx].copy(isEnabled = !current[idx].isEnabled)
+        current[idx] = updated
+
+        runCatching {
+            val selectedSearch = DataStoreHelper.searchPreferenceProviders.toMutableList()
+            if (selectedSearch.isNotEmpty()) {
+                if (updated.isEnabled && !selectedSearch.contains(updated.name)) {
+                    selectedSearch.add(updated.name)
+                } else if (!updated.isEnabled) {
+                    selectedSearch.remove(updated.name)
+                }
+                DataStoreHelper.searchPreferenceProviders = selectedSearch
+            }
+        }
+
+        saveWebsites(current, notifyListeners = true)
+        return updated
+    }
+
+    fun togglePinned(id: String): UserCustomWebsite? {
+        val current = getWebsites().toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return null
+        val updated = current[idx].copy(isPinned = !current[idx].isPinned)
+        current[idx] = updated
+        saveWebsites(current, notifyListeners = false)
+        return updated
+    }
+
+    fun updateHealthStatus(
+        id: String,
+        itemCount: Int,
+        latencyMs: Long,
+        statusMessage: String
+    ) {
+        val current = getWebsites().toMutableList()
+        val idx = current.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        current[idx] = current[idx].copy(
+            lastItemCount = itemCount,
+            lastLatencyMs = latencyMs,
+            lastStatusMessage = statusMessage,
+            lastTestedAt = System.currentTimeMillis()
+        )
+        setKey(STORAGE_KEY, current.toTypedArray())
     }
 
     fun deleteWebsite(id: String) {
@@ -134,6 +260,151 @@ object CustomWebsiteManager {
             }
         }
         saveWebsites(remaining, notifyListeners = true)
+    }
+
+    fun exportWebsitesToJson(): String {
+        val envelope = CustomWebsitesBackupEnvelope(
+            version = 1,
+            exportedAt = System.currentTimeMillis(),
+            websites = getSortedWebsites()
+        )
+        return backupJson.encodeToString(envelope)
+    }
+
+    fun importWebsitesFromJson(rawJson: String): Result<Int> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isBlank()) {
+            return Result.failure(IllegalArgumentException("Backup JSON is empty."))
+        }
+        val parsedSites: List<UserCustomWebsite> = runCatching {
+            if (trimmed.startsWith("[")) {
+                backupJson.decodeFromString<List<UserCustomWebsite>>(trimmed)
+            } else {
+                backupJson.decodeFromString<CustomWebsitesBackupEnvelope>(trimmed).websites
+            }
+        }.getOrElse {
+            return Result.failure(IllegalArgumentException("Invalid backup JSON format."))
+        }
+
+        if (parsedSites.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No websites found in backup."))
+        }
+
+        val current = getWebsites().toMutableList()
+        val existingUrls = current.map { it.url.trimEnd('/').lowercase(Locale.ROOT) }.toHashSet()
+        var importedCount = 0
+
+        for (candidate in parsedSites) {
+            val blockPrivate = candidate.type != CustomWebsiteType.WEB_BOOKMARK
+            val validation = validateWebsiteUrl(candidate.url, blockPrivateNetwork = blockPrivate)
+            val normalizedUrl = (validation as? UrlValidationResult.Valid)?.normalizedUrl ?: continue
+            val key = normalizedUrl.trimEnd('/').lowercase(Locale.ROOT)
+            if (existingUrls.add(key)) {
+                val cleanName = candidate.name.trim().ifBlank { suggestNameFromUrl(normalizedUrl) }
+                current.add(
+                    0,
+                    candidate.copy(
+                        id = UUID.randomUUID().toString(),
+                        name = cleanName,
+                        url = normalizedUrl,
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+                importedCount++
+            }
+        }
+
+        if (importedCount > 0) {
+            saveWebsites(current, notifyListeners = true)
+        }
+        return Result.success(importedCount)
+    }
+
+    /**
+     * Live health & content scanner for any custom website (Web, M3U, RSS).
+     * Fetches page 1 using the actual provider engine, counts discovered items & sections,
+     * measures latency, and saves the latest status back into storage.
+     */
+    suspend fun testWebsiteHealth(site: UserCustomWebsite): SiteTestResult {
+        val startMs = System.currentTimeMillis()
+        val provider = buildProviderForSite(site, site.name)
+        return try {
+            val req = MainPageRequest(
+                name = site.name,
+                data = site.url,
+                horizontalImages = site.type != CustomWebsiteType.WEB_BOOKMARK
+            )
+            val response = provider.getMainPage(1, req)
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val sections = response?.items.orEmpty()
+            val allItems = sections.flatMap { it.list }.distinctBy { it.url }
+            val sampleTitles = allItems.take(5).map { it.name }
+
+            val result = if (allItems.isNotEmpty()) {
+                val msg = "${allItems.size} titles • ${sections.size} rows • ${elapsed}ms"
+                updateHealthStatus(site.id, allItems.size, elapsed, msg)
+                SiteTestResult(
+                    success = true,
+                    itemCount = allItems.size,
+                    sectionCount = sections.size,
+                    latencyMs = elapsed,
+                    message = msg,
+                    sampleTitles = sampleTitles
+                )
+            } else {
+                val msg = "Reachable (${elapsed}ms) • 0 titles parsed"
+                updateHealthStatus(site.id, 0, elapsed, msg)
+                SiteTestResult(
+                    success = false,
+                    itemCount = 0,
+                    sectionCount = 0,
+                    latencyMs = elapsed,
+                    message = msg
+                )
+            }
+            result
+        } catch (t: Throwable) {
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            val reason = t.message?.take(60)?.ifBlank { "Connection failed" } ?: "Connection failed"
+            updateHealthStatus(site.id, 0, elapsed, "Error: $reason")
+            SiteTestResult(
+                success = false,
+                itemCount = 0,
+                sectionCount = 0,
+                latencyMs = elapsed,
+                message = "Error: $reason"
+            )
+        }
+    }
+
+    fun suggestNameFromUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val withScheme = if (!trimmed.contains("://")) "https://$trimmed" else trimmed
+        val host = runCatching { URI(withScheme).host }.getOrNull()?.lowercase(Locale.ROOT) ?: return ""
+        val cleaned = host
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("ww1.")
+            .removePrefix("ww2.")
+            .removePrefix("ww3.")
+            .substringBefore(".")
+            .replace("-", " ")
+            .replace("_", " ")
+            .trim()
+        if (cleaned.isBlank()) return host
+        return cleaned.split(" ").joinToString(" ") { part ->
+            part.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        }
+    }
+
+    fun extractHostDisplay(rawUrl: String): String {
+        return runCatching {
+            val uri = URI(rawUrl)
+            val host = uri.host?.removePrefix("www.") ?: rawUrl
+            val path = uri.path?.takeIf { it.isNotBlank() && it != "/" }?.take(28).orEmpty()
+            host + path
+        }.getOrElse { rawUrl }
     }
 
     /**
@@ -188,7 +459,6 @@ object CustomWebsiteManager {
         if (normalized == "0.0.0.0" || normalized == "::1" || normalized == "::") {
             return true
         }
-        // Check IPv4 numeric patterns without DNS lookup blocking
         val ipv4Match = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""").matchEntire(normalized)
         if (ipv4Match != null) {
             val a = ipv4Match.groupValues[1].toIntOrNull() ?: return true
@@ -203,7 +473,6 @@ object CustomWebsiteManager {
             return true
         }
         return runCatching {
-            // Only parse literal IP addresses; avoid triggering blocking DNS queries here
             if (normalized.contains(":")) {
                 val addr = InetAddress.getByName(normalized)
                 addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress
@@ -213,9 +482,6 @@ object CustomWebsiteManager {
         }.getOrDefault(false)
     }
 
-    /**
-     * Infers the most likely [CustomWebsiteType] from a pasted URL.
-     */
     fun inferTypeFromUrl(url: String): CustomWebsiteType {
         val lower = url.trim().lowercase(Locale.ROOT).substringBefore("?")
         return when {
@@ -226,16 +492,50 @@ object CustomWebsiteManager {
         }
     }
 
+    private fun buildProviderForSite(site: UserCustomWebsite, uniqueName: String): MainAPI {
+        return when (site.type) {
+            CustomWebsiteType.M3U_PLAYLIST -> {
+                CustomM3uWebsiteProvider(
+                    siteName = uniqueName,
+                    playlistUrl = site.url
+                ).apply {
+                    lang = site.language.ifBlank { "en" }
+                }
+            }
+            CustomWebsiteType.RSS_MEDIA_FEED -> {
+                CustomRssWebsiteProvider(
+                    siteName = uniqueName,
+                    feedUrl = site.url
+                ).apply {
+                    lang = site.language.ifBlank { "en" }
+                }
+            }
+            CustomWebsiteType.WEB_BOOKMARK -> {
+                CustomWebWebsiteProvider(
+                    siteName = uniqueName,
+                    entryUrl = site.url,
+                    siteLang = site.language.ifBlank { "en" },
+                    customUserAgent = site.customUserAgent,
+                    customCookie = site.customCookie,
+                    customSearchUrl = site.customSearchUrl
+                )
+            }
+        }.apply {
+            sourcePlugin = CUSTOM_WEBSITE_PLUGIN_TAG
+        }
+    }
+
     /**
-     * Registers all user-added custom websites (Web, M3U, and RSS) into [APIHolder.allProviders] and [APIHolder.apis].
-     * Set [notifyListeners] to true when triggered by a user edit so Home and Search refresh immediately.
+     * Registers all enabled user-added custom websites (Web, M3U, and RSS) into [APIHolder.allProviders] and [APIHolder.apis].
+     * Pinned websites are registered first.
      */
     fun syncProvidersToApiHolder(notifyListeners: Boolean = false) {
-        val websites = runCatching { getWebsites() }.getOrElse { emptyList() }
+        val websites = runCatching { getSortedWebsites() }.getOrElse { emptyList() }
         val customProviders = mutableListOf<MainAPI>()
         val usedNames = HashSet<String>()
 
         for (site in websites) {
+            if (!site.isEnabled) continue
             var uniqueName = site.name.trim()
             if (uniqueName.isBlank()) continue
             var suffix = 2
@@ -243,30 +543,7 @@ object CustomWebsiteManager {
                 uniqueName = "${site.name.trim()} ($suffix)"
                 suffix++
             }
-
-            val provider: MainAPI = when (site.type) {
-                CustomWebsiteType.M3U_PLAYLIST -> {
-                    CustomM3uWebsiteProvider(
-                        siteName = uniqueName,
-                        playlistUrl = site.url
-                    )
-                }
-                CustomWebsiteType.RSS_MEDIA_FEED -> {
-                    CustomRssWebsiteProvider(
-                        siteName = uniqueName,
-                        feedUrl = site.url
-                    )
-                }
-                CustomWebsiteType.WEB_BOOKMARK -> {
-                    CustomWebWebsiteProvider(
-                        siteName = uniqueName,
-                        entryUrl = site.url
-                    )
-                }
-            }.apply {
-                sourcePlugin = CUSTOM_WEBSITE_PLUGIN_TAG
-            }
-            customProviders.add(provider)
+            customProviders.add(buildProviderForSite(site, uniqueName))
         }
 
         APIHolder.allProviders.withLock {

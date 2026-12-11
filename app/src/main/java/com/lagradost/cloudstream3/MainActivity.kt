@@ -1377,11 +1377,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                             }
                             
                             val pluginsToInstall = listOf(
-                                Pair("VegaMovies", "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/VegaMovies.cs3"),
                                 Pair("Bollyflix", "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/Bollyflix.cs3"),
-                                Pair("CineStream", "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/CineStream.cs3"),
-                                Pair("MoviesDrive", "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/MoviesDrive.cs3"),
-                                Pair("Moviesmod", "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/Moviesmod.cs3")
+                                Pair("MoviesDrive", "https://raw.githubusercontent.com/SaurabhKaperwan/CSX/builds/MoviesDrive.cs3")
                             )
                             
                             for (p in pluginsToInstall) {
@@ -1395,6 +1392,32 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                                 )
                             }
                             prefs.edit().putBoolean("indian_providers_installed_v2", true).apply()
+                        }
+
+                        if (!prefs.getBoolean("removed_unwanted_extensions_v1", false)) {
+                            val blockedNames = setOf("vegamovies", "cinestream", "cinesimkl", "cinetmdb", "moviesmod")
+                            val installed = PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList()
+                            for (plugin in installed) {
+                                val internalLower = plugin.internalName.lowercase()
+                                val urlLower = plugin.url.lowercase()
+                                val pathLower = plugin.filePath.lowercase()
+                                if (blockedNames.any { key ->
+                                        internalLower.contains(key) || urlLower.contains(key) || pathLower.contains(key)
+                                    }
+                                ) {
+                                    PluginManager.deletePlugin(File(plugin.filePath))
+                                }
+                            }
+                            if (DataStoreHelper.currentHomePage in setOf(
+                                    "Archive Cinema", "Classic TV Series", "Dailymotion Free",
+                                    "NASA+ Space & Docs", "Odysee Open Video", "Open Film Library",
+                                    "PeerTube Cinema", "Retro Toons & Anime",
+                                    "VegaMovies", "CineStream", "CineSimkl", "CineTmdb", "Moviesmod"
+                                )
+                            ) {
+                                DataStoreHelper.currentHomePage = null
+                            }
+                            prefs.edit().putBoolean("removed_unwanted_extensions_v1", true).apply()
                         }
                     } catch (e: Exception) {
                         e.printStackTrace()
@@ -2072,7 +2095,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                     setKey(HAS_DONE_SETUP_KEY, true)
                 }
                 if (DataStoreHelper.currentHomePage.isNullOrBlank()) {
-                    val defaultSource = APIHolder.apis.firstOrNull { it.name == "Archive Cinema" }
+                    val defaultSource = APIHolder.apis.firstOrNull { it.name == "Desi Classic Cinema" }
                         ?: APIHolder.apis.firstOrNull { it.hasMainPage }
                     if (defaultSource != null) {
                         DataStoreHelper.currentHomePage = defaultSource.name

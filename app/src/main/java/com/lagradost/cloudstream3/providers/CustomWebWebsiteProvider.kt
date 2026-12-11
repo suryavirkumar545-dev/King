@@ -1,6 +1,5 @@
 package com.lagradost.cloudstream3.providers
 
-import com.lagradost.cloudstream3.Episode
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -22,31 +21,55 @@ import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSubtitleFile
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
 import com.lagradost.cloudstream3.newTvSeriesSearchResponse
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.DIRECT_STREAM_EXT_REGEX
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.MEDIA_URL_REGEX
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.SNIFFER_MEDIA_REGEX
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.SNIFFER_SUB_REGEX
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.SUBTITLE_URL_REGEX
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.cleanTitle
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.collectWatchAndDownloadButtons
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.discoverCategoryLinks
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractAllCards
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractBase64Urls
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractDurationMinutes
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractEpisodes
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractHomepageSections
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractImageUrl
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractRating10
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.extractRedirectTarget
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.inferQualityInt
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.inferTvType
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.isJunkLink
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.resolveDirectFileHostUrl
+import com.lagradost.cloudstream3.providers.CustomWebScraperHelper.resolveUrl
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.M3u8Helper
-import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.getAndUnpack
-import com.lagradost.cloudstream3.utils.getQualityFromName
 import com.lagradost.cloudstream3.utils.httpsify
 import com.lagradost.cloudstream3.utils.loadExtractor
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import org.json.JSONArray
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import org.jsoup.nodes.Element
 import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
 
 /**
- * Universal MainAPI provider for any user-added custom website URL in Settings -> Custom Websites.
- * Parses movie/series/video catalogs, supports search and pagination, resolves episodes,
- * and extracts playable streams via HTML/JS parsing, CloudStream built-in extractors,
- * and a WebView stream-sniffer fallback so videos play natively inside the app player.
+ * Full-featured universal MainAPI provider for any user-added custom website URL.
+ * Fetches complete multi-section catalogs with WordPress REST & SPA fallbacks, deep pagination,
+ * rich metadata/episodes, and multi-stage Play + Download stream extraction (direct media,
+ * packed JS/JWPlayer, Base64 URLs, DooPlay/ToroPlay AJAX, built-in CloudStream hoster extractors,
+ * 2-hop watch/download mirror crawling, and WebView stream sniffing).
  */
 class CustomWebWebsiteProvider(
     siteName: String,
-    private val entryUrl: String
+    private val entryUrl: String,
+    siteLang: String = "en",
+    private val customUserAgent: String = "",
+    private val customCookie: String = "",
+    private val customSearchUrl: String = ""
 ) : MainAPI() {
 
     private val originUrl: String = runCatching {
@@ -57,7 +80,7 @@ class CustomWebWebsiteProvider(
 
     override var name: String = siteName
     override var mainUrl: String = originUrl
-    override var lang: String = "en"
+    override var lang: String = siteLang.ifBlank { "en" }
     override val hasMainPage: Boolean = true
     override val hasQuickSearch: Boolean = true
     override val hasDownloadSupport: Boolean = true
@@ -76,18 +99,6 @@ class CustomWebWebsiteProvider(
 
     private val cfKiller by lazy { CloudflareKiller() }
 
-    private data class ScrapedCard(
-        val title: String,
-        val url: String,
-        val posterUrl: String?,
-        val tvType: TvType
-    )
-
-    private data class SearchFormConfig(
-        val actionUrl: String,
-        val paramName: String
-    )
-
     @Volatile
     private var cachedHomeCards: List<ScrapedCard> = emptyList()
 
@@ -97,12 +108,20 @@ class CustomWebWebsiteProvider(
     @Volatile
     private var nextPagePattern: String? = null
 
-    private fun defaultHeaders(referer: String = "$originUrl/"): Map<String, String> = mapOf(
-        "User-Agent" to USER_AGENT,
-        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
-        "Accept-Language" to "en-US,en;q=0.9",
-        "Referer" to referer
-    )
+    @Volatile
+    private var wpRestSupported: Boolean? = null
+
+    private fun effectiveUserAgent(): String = customUserAgent.trim().ifBlank { USER_AGENT }
+
+    private fun defaultHeaders(referer: String = "$originUrl/"): Map<String, String> = buildMap {
+        put("User-Agent", effectiveUserAgent())
+        put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8")
+        put("Accept-Language", "en-US,en;q=0.9,hi;q=0.8")
+        put("Referer", referer)
+        if (customCookie.isNotBlank()) {
+            put("Cookie", customCookie.trim())
+        }
+    }
 
     private suspend fun fetchDocument(url: String, referer: String = "$originUrl/"): Document? {
         val headers = defaultHeaders(referer)
@@ -152,7 +171,7 @@ class CustomWebWebsiteProvider(
                     capturedHtml = unescapeJsString(raw)
                 }
             },
-            timeout = 10_000L
+            timeout = 12_000L
         )
         runCatching {
             resolver.resolveUsingWebView(url = url, referer = "$originUrl/") {
@@ -181,120 +200,68 @@ class CustomWebWebsiteProvider(
             .replace("\\t", "\t")
     }
 
-    private fun resolveUrl(raw: String?, baseUrl: String): String? {
-        val cleaned = raw?.trim()?.replace("\\/", "/")?.takeIf { it.isNotBlank() } ?: return null
-        if (cleaned.startsWith("javascript:", true) ||
-            cleaned.startsWith("mailto:", true) ||
-            cleaned.startsWith("tel:", true) ||
-            cleaned.startsWith("data:", true) ||
-            cleaned.startsWith("#")
-        ) return null
-        val resolved = when {
-            cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true) -> cleaned
-            cleaned.startsWith("//") -> "https:$cleaned"
-            else -> runCatching { URI(baseUrl).resolve(cleaned).toASCIIString() }.getOrNull()
-        } ?: return null
-        return resolved.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
-    }
-
-    private fun isJunkLink(url: String, title: String): Boolean {
-        val lowerUrl = url.lowercase(Locale.ROOT)
-        val lowerTitle = title.lowercase(Locale.ROOT).trim()
-        if (lowerTitle.length < 2 || lowerTitle.length > 140) return true
-        val junkPaths = listOf(
-            "/login", "/signin", "/sign-in", "/register", "/signup", "/sign-up",
-            "/account", "/profile", "/contact", "/about", "/privacy", "/terms",
-            "/dmca", "/faq", "/help", "/support", "/policy", "/copyright",
-            "/wp-login", "/wp-admin", "/feed", "/rss", "/sitemap", "/cart", "/checkout",
-            "facebook.com", "twitter.com", "x.com/", "instagram.com", "t.me/",
-            "telegram.me", "discord.gg", "whatsapp.com", "mailto:"
-        )
-        if (junkPaths.any { lowerUrl.contains(it) }) return true
-
-        val junkTitles = setOf(
-            "home", "login", "sign in", "register", "sign up", "contact", "contact us",
-            "about", "about us", "privacy", "privacy policy", "terms", "dmca", "faq",
-            "menu", "search", "more", "view all", "see all", "next", "previous", "prev",
-            "back", "close", "share", "download app", "join telegram"
-        )
-        if (lowerTitle in junkTitles) return true
-
-        val normalizedEntry = entryUrl.trimEnd('/')
-        val normalizedOrigin = originUrl.trimEnd('/')
-        val normalizedUrl = url.trimEnd('/')
-        if (normalizedUrl.equals(normalizedEntry, true) || normalizedUrl.equals(normalizedOrigin, true)) {
-            return true
+    /**
+     * WordPress REST API fallback (`/wp-json/wp/v2/posts?_embed&per_page=40&page=N`)
+     * used automatically when HTML scraping yields too few items or during search.
+     */
+    private suspend fun fetchWordPressApiCards(page: Int, searchQuery: String? = null): List<ScrapedCard> {
+        if (wpRestSupported == false) return emptyList()
+        val queryPart = if (!searchQuery.isNullOrBlank()) {
+            "&search=${URLEncoder.encode(searchQuery.trim(), "UTF-8")}"
+        } else {
+            ""
         }
-        return false
-    }
+        val apiUrl = "$originUrl/wp-json/wp/v2/posts?_embed&per_page=36&page=$page$queryPart"
+        val text = runCatching {
+            app.get(apiUrl, headers = defaultHeaders(), timeout = 14).text
+        }.getOrNull()?.trim().orEmpty()
 
-    private fun extractImageUrl(container: Element, baseUrl: String): String? {
-        val imgs = container.select("img")
-        for (img in imgs) {
-            val candidates = listOf(
-                img.attr("data-src"),
-                img.attr("data-lazy-src"),
-                img.attr("data-original"),
-                img.attr("data-thumb"),
-                img.attr("data-bg"),
-                img.attr("data-srcset").substringBefore(",").substringBefore(" "),
-                img.attr("srcset").substringBefore(",").substringBefore(" "),
-                img.attr("src")
-            )
-            for (cand in candidates) {
-                val resolved = resolveUrl(cand, baseUrl) ?: continue
-                val lower = resolved.lowercase(Locale.ROOT)
-                if (lower.contains("1x1") || lower.contains("pixel.") || lower.contains("spacer") ||
-                    lower.contains("blank.") || lower.contains("loader.") || lower.contains("loading.") ||
-                    lower.endsWith(".svg")
-                ) continue
-                return resolved
+        if (!text.startsWith("[")) {
+            if (searchQuery == null && page == 1) wpRestSupported = false
+            return emptyList()
+        }
+
+        val out = ArrayList<ScrapedCard>()
+        runCatching {
+            val arr = JSONArray(text)
+            wpRestSupported = true
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val link = obj.optString("link").takeIf { it.startsWith("http") } ?: continue
+                val rawTitle = obj.optJSONObject("title")?.optString("rendered").orEmpty()
+                val title = cleanTitle(Jsoup.parse(rawTitle).text())
+                if (title.length < 2) continue
+
+                var poster: String? = null
+                val embedded = obj.optJSONObject("_embedded")
+                val mediaArr = embedded?.optJSONArray("wp:featuredmedia")
+                if (mediaArr != null && mediaArr.length() > 0) {
+                    poster = mediaArr.optJSONObject(0)?.optString("source_url")
+                        ?.takeIf { it.startsWith("http") }
+                }
+                if (poster == null) {
+                    val contentHtml = obj.optJSONObject("content")?.optString("rendered").orEmpty()
+                    if (contentHtml.contains("<img", ignoreCase = true)) {
+                        poster = extractImageUrl(Jsoup.parseBodyFragment(contentHtml, link), link)
+                    }
+                }
+                out.add(
+                    ScrapedCard(
+                        title = title.take(140),
+                        url = link,
+                        posterUrl = poster,
+                        tvType = inferTvType(link, title),
+                        quality = CustomWebScraperHelper.extractQualityHint(null, title)
+                    )
+                )
             }
         }
-
-        // Check CSS background-image on container or child
-        val styled = listOf(container) + container.select("[style*=background], [data-bg], [data-background]")
-        val bgRegex = Regex("""url\(['"]?([^'")]+)['"]?\)""", RegexOption.IGNORE_CASE)
-        for (el in styled) {
-            val dataBg = resolveUrl(el.attr("data-bg").ifBlank { el.attr("data-background") }, baseUrl)
-            if (dataBg != null && !dataBg.lowercase(Locale.ROOT).endsWith(".svg")) return dataBg
-            val style = el.attr("style")
-            val match = bgRegex.find(style)?.groupValues?.getOrNull(1)
-            val resolved = resolveUrl(match, baseUrl)
-            if (resolved != null && !resolved.lowercase(Locale.ROOT).endsWith(".svg")) return resolved
-        }
-        return null
-    }
-
-    private fun cleanTitle(raw: String?): String {
-        if (raw.isNullOrBlank()) return ""
-        return raw.replace(Regex("""\s+"""), " ")
-            .replace(Regex("""^(Watch|Stream|Download)\s+""", RegexOption.IGNORE_CASE), "")
-            .trim()
-    }
-
-    private fun inferTvType(url: String, title: String): TvType {
-        val combined = "${url.lowercase(Locale.ROOT)} ${title.lowercase(Locale.ROOT)}"
-        return when {
-            combined.contains("/anime") -> TvType.Anime
-            combined.contains("/live") || combined.contains("/channel") || combined.contains("live tv") -> TvType.Live
-            combined.contains("/series") ||
-                combined.contains("/tv/") ||
-                combined.contains("/tv-") ||
-                combined.contains("/show") ||
-                combined.contains("/drama") ||
-                combined.contains("/season") ||
-                combined.contains("/episode") ||
-                Regex("""\bs\d{1,2}e\d{1,2}\b|\bseason\s*\d+\b""", RegexOption.IGNORE_CASE).containsMatchIn(title) ->
-                TvType.TvSeries
-            else -> TvType.Movie
-        }
+        return out
     }
 
     private fun detectSearchAndPagination(doc: Document, baseUrl: String) {
         if (detectedSearchForm == null) {
-            val forms = doc.select("form")
-            for (form in forms) {
+            for (form in doc.select("form")) {
                 val input = form.selectFirst(
                     "input[type=search], input[name=s], input[name=q], input[name=keyword], " +
                         "input[name=search], input[name=query], input[placeholder*=search i]"
@@ -308,117 +275,21 @@ class CustomWebWebsiteProvider(
         }
 
         if (nextPagePattern == null) {
-            val nextHref = doc.selectFirst("a[rel=next], a.next, .pagination a.next, .nav-previous a, a:matchesOwn(^(Next|»|›)$)")
-                ?.attr("href")
+            val nextHref = doc.selectFirst(
+                "a[rel=next], a.next, .pagination a.next, .nav-previous a, " +
+                    ".wp-pagenavi a.nextpostslink, a.page-numbers.next, a:matchesOwn(^(Next|»|›|Older)$)"
+            )?.attr("href")
             val resolvedNext = resolveUrl(nextHref, baseUrl)
-            if (resolvedNext != null && (resolvedNext.contains("/page/2") || resolvedNext.contains("page=2") || resolvedNext.contains("paged=2"))) {
+            if (resolvedNext != null && (
+                    resolvedNext.contains("/page/2") ||
+                        resolvedNext.contains("page=2") ||
+                        resolvedNext.contains("paged=2") ||
+                        resolvedNext.contains("p=2")
+                )
+            ) {
                 nextPagePattern = resolvedNext
             }
         }
-    }
-
-    private fun extractCards(doc: Document, baseUrl: String): List<ScrapedCard> {
-        val seenUrls = HashSet<String>()
-        val results = ArrayList<ScrapedCard>()
-
-        fun tryAddCard(container: Element, anchor: Element) {
-            val rawHref = anchor.attr("href").ifBlank { container.attr("data-href") }
-            val resolvedUrl = resolveUrl(rawHref, baseUrl) ?: return
-            if (resolvedUrl in seenUrls) return
-
-            val poster = extractImageUrl(container, baseUrl) ?: extractImageUrl(anchor, baseUrl)
-            val titleCandidate = listOfNotNull(
-                container.selectFirst("h1, h2, h3, h4, h5, .title, .name, .film-name, .entry-title, .movie-title, .video-title, .mli-info h2, .data h3, figcaption")?.text(),
-                anchor.attr("title"),
-                anchor.attr("aria-label"),
-                container.selectFirst("img")?.attr("alt"),
-                anchor.text()
-            ).map { cleanTitle(it) }.firstOrNull { it.length >= 2 } ?: return
-
-            if (isJunkLink(resolvedUrl, titleCandidate)) return
-            // Require a poster or clear media URL pattern to avoid nav links
-            val looksLikeMediaUrl = Regex(
-                """/(movie|movies|film|films|watch|video|videos|series|tv|show|anime|drama|episode|stream|play|title|detail|post|view)/|-\d{4}|/\d{3,}""",
-                RegexOption.IGNORE_CASE
-            ).containsMatchIn(resolvedUrl)
-            if (poster == null && !looksLikeMediaUrl) return
-
-            seenUrls.add(resolvedUrl)
-            results.add(
-                ScrapedCard(
-                    title = titleCandidate.take(120),
-                    url = resolvedUrl,
-                    posterUrl = poster,
-                    tvType = inferTvType(resolvedUrl, titleCandidate)
-                )
-            )
-        }
-
-        val cardSelectors = listOf(
-            "article",
-            ".flw-item",
-            ".ml-item",
-            ".movie-item",
-            ".video-item",
-            ".film-poster",
-            ".TPost",
-            ".post-item",
-            ".result-item",
-            ".grid-item",
-            ".poster",
-            ".item",
-            "figure",
-            ".card"
-        )
-
-        for (selector in cardSelectors) {
-            val elements = doc.select(selector)
-            for (el in elements) {
-                if (el.parents().any { it.tagName() in setOf("nav", "footer") }) continue
-                val anchor = el.selectFirst("a[href]") ?: if (el.tagName() == "a") el else continue
-                tryAddCard(el, anchor)
-            }
-            if (results.size >= 16) break
-        }
-
-        // Generic fallback: any <a> with an <img> inside main content
-        if (results.size < 6) {
-            val anchors = doc.select("a[href]")
-            for (anchor in anchors) {
-                if (anchor.parents().any { it.tagName() in setOf("nav", "footer") }) continue
-                if (anchor.selectFirst("img, picture") != null || anchor.hasAttr("title")) {
-                    val parentCard = anchor.parent()?.takeIf { it.select("a[href]").size <= 3 } ?: anchor
-                    tryAddCard(parentCard, anchor)
-                }
-            }
-        }
-
-        // Direct single watch page fallback (if user added a direct video page URL)
-        if (results.isEmpty() && pageHasPlayableHints(doc)) {
-            val pageTitle = cleanTitle(
-                doc.selectFirst("meta[property=og:title]")?.attr("content")
-                    ?: doc.selectFirst("h1")?.text()
-                    ?: doc.title()
-            ).ifBlank { name }
-            val pagePoster = resolveUrl(doc.selectFirst("meta[property=og:image]")?.attr("content"), baseUrl)
-                ?: extractImageUrl(doc.body(), baseUrl)
-            results.add(
-                ScrapedCard(
-                    title = pageTitle,
-                    url = baseUrl,
-                    posterUrl = pagePoster,
-                    tvType = inferTvType(baseUrl, pageTitle)
-                )
-            )
-        }
-
-        return results
-    }
-
-    private fun pageHasPlayableHints(doc: Document): Boolean {
-        if (doc.selectFirst("video, source[src], iframe[src], iframe[data-src]") != null) return true
-        val html = doc.html()
-        return MEDIA_URL_REGEX.containsMatchIn(html)
     }
 
     private fun toSearchResponse(card: ScrapedCard): SearchResponse {
@@ -426,11 +297,13 @@ class CustomWebWebsiteProvider(
             TvType.TvSeries, TvType.Anime -> {
                 newTvSeriesSearchResponse(name = card.title, url = card.url, type = card.tvType, fix = false) {
                     this.posterUrl = card.posterUrl
+                    if (card.quality != null) this.quality = card.quality
                 }
             }
             else -> {
                 newMovieSearchResponse(name = card.title, url = card.url, type = card.tvType, fix = false) {
                     this.posterUrl = card.posterUrl
+                    if (card.quality != null) this.quality = card.quality
                 }
             }
         }
@@ -444,6 +317,7 @@ class CustomWebWebsiteProvider(
                 pattern.contains("/page/2") -> pattern.replace("/page/2", "/page/$page")
                 pattern.contains("paged=2") -> pattern.replace("paged=2", "paged=$page")
                 pattern.contains("page=2") -> pattern.replace("page=2", "page=$page")
+                pattern.contains("p=2") -> pattern.replace("p=2", "p=$page")
                 else -> null
             }
         }
@@ -456,16 +330,34 @@ class CustomWebWebsiteProvider(
             ?: return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
 
         var doc = fetchDocument(targetUrl)
-        var cards = doc?.let { extractCards(it, it.location().ifBlank { targetUrl }) }.orEmpty()
+        var pageBase = doc?.location()?.ifBlank { targetUrl } ?: targetUrl
+        var (namedSections, cards) = if (doc != null) {
+            extractHomepageSections(doc, pageBase, entryUrl, originUrl, name)
+        } else {
+            emptyList<ScrapedSection>() to emptyList()
+        }
 
-        // SPA / JS-rendered homepage fallback on page 1
+        // Fallback 1: WordPress REST API if HTML returned fewer than 4 items
+        if (cards.size < 4) {
+            val wpCards = fetchWordPressApiCards(page)
+            if (wpCards.size > cards.size) {
+                cards = wpCards
+            }
+        }
+
+        // Fallback 2: SPA / JS-rendered homepage via WebView on page 1
         if (page == 1 && cards.isEmpty()) {
             doc = fetchRenderedDocumentWithWebView(targetUrl)
-            cards = doc?.let { extractCards(it, it.location().ifBlank { targetUrl }) }.orEmpty()
+            if (doc != null) {
+                pageBase = doc.location().ifBlank { targetUrl }
+                val res = extractHomepageSections(doc, pageBase, entryUrl, originUrl, name)
+                namedSections = res.first
+                cards = res.second
+            }
         }
 
         if (doc != null && page == 1) {
-            detectSearchAndPagination(doc, doc.location().ifBlank { targetUrl })
+            detectSearchAndPagination(doc, pageBase)
             if (cards.isNotEmpty()) {
                 cachedHomeCards = cards
             }
@@ -475,54 +367,105 @@ class CustomWebWebsiteProvider(
             return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
         }
 
-        val sections = if (page == 1 && cards.size > 16) {
-            val movies = cards.filter { it.tvType == TvType.Movie || it.tvType == TvType.Live || it.tvType == TvType.Others }
-            val series = cards.filter { it.tvType == TvType.TvSeries || it.tvType == TvType.Anime }
-            buildList {
-                add(
-                    HomePageList(
-                        name = "$name — Featured",
-                        list = cards.take(24).map(::toSearchResponse),
-                        isHorizontalImages = false
-                    )
-                )
-                if (movies.size >= 4 && series.size >= 4) {
-                    add(
+        val homeRows = ArrayList<HomePageList>()
+
+        if (page == 1) {
+            // 1. If the site has real named sections on its homepage, show every single one!
+            if (namedSections.size >= 2) {
+                val shownUrls = HashSet<String>()
+                for (section in namedSections.take(10)) {
+                    homeRows.add(
                         HomePageList(
-                            name = "$name — Movies",
-                            list = movies.take(24).map(::toSearchResponse),
+                            name = section.title,
+                            list = section.cards.map(::toSearchResponse),
                             isHorizontalImages = false
                         )
                     )
-                    add(
+                    section.cards.forEach { shownUrls.add(it.url) }
+                }
+                val remaining = cards.filterNot { it.url in shownUrls }
+                if (remaining.size >= 4) {
+                    homeRows.add(
                         HomePageList(
-                            name = "$name — Series & Shows",
-                            list = series.take(24).map(::toSearchResponse),
-                            isHorizontalImages = false
-                        )
-                    )
-                } else if (cards.size > 24) {
-                    add(
-                        HomePageList(
-                            name = "$name — More Titles",
-                            list = cards.drop(24).take(30).map(::toSearchResponse),
+                            name = "$name — More Releases",
+                            list = remaining.map(::toSearchResponse),
                             isHorizontalImages = false
                         )
                     )
                 }
+            } else {
+                // 2. Otherwise show complete homepage catalog cleanly grouped + enrich from top menu categories!
+                val movies = cards.filter { it.tvType == TvType.Movie || it.tvType == TvType.Live || it.tvType == TvType.Others }
+                val series = cards.filter { it.tvType == TvType.TvSeries || it.tvType == TvType.Anime }
+
+                homeRows.add(
+                    HomePageList(
+                        name = "$name — Latest & Featured",
+                        list = cards.map(::toSearchResponse),
+                        isHorizontalImages = false
+                    )
+                )
+
+                if (movies.size >= 4 && series.size >= 4) {
+                    homeRows.add(
+                        HomePageList(
+                            name = "$name — Movies",
+                            list = movies.map(::toSearchResponse),
+                            isHorizontalImages = false
+                        )
+                    )
+                    homeRows.add(
+                        HomePageList(
+                            name = "$name — Series & Shows",
+                            list = series.map(::toSearchResponse),
+                            isHorizontalImages = false
+                        )
+                    )
+                }
+
+                // Crawl up to 3 top site categories (e.g. Bollywood, Hollywood, Web Series, Dual Audio) for full extension feel
+                if (doc != null) {
+                    val existingUrls = cards.map { it.url }.toHashSet()
+                    val catLinks = discoverCategoryLinks(doc, pageBase, originUrl)
+                    var addedCats = 0
+                    for (cat in catLinks) {
+                        if (addedCats >= 3) break
+                        val catDoc = fetchDocument(cat.url, referer = pageBase) ?: continue
+                        val catCards = extractAllCards(
+                            doc = catDoc,
+                            baseUrl = catDoc.location().ifBlank { cat.url },
+                            entryUrl = entryUrl,
+                            originUrl = originUrl,
+                            siteName = name
+                        )
+                        val freshCount = catCards.count { it.url !in existingUrls }
+                        if (catCards.size >= 4 && freshCount >= 2) {
+                            homeRows.add(
+                                HomePageList(
+                                    name = cat.title,
+                                    list = catCards.take(36).map(::toSearchResponse),
+                                    isHorizontalImages = false
+                                )
+                            )
+                            catCards.forEach { existingUrls.add(it.url) }
+                            addedCats++
+                        }
+                    }
+                }
             }
         } else {
-            listOf(
+            // Paginated pages return ALL cards extracted on that page (no cap at 40)
+            homeRows.add(
                 HomePageList(
                     name = name,
-                    list = cards.take(40).map(::toSearchResponse),
+                    list = cards.map(::toSearchResponse),
                     isHorizontalImages = false
                 )
             )
         }
 
-        val hasMore = cards.size >= 8 && page < 5
-        return newHomePageResponse(sections, hasNext = hasMore)
+        val hasMore = cards.size >= 6 && page < 25
+        return newHomePageResponse(homeRows, hasNext = hasMore)
     }
 
     override suspend fun search(query: String): List<SearchResponse> {
@@ -531,106 +474,78 @@ class CustomWebWebsiteProvider(
         val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
 
         val candidateUrls = LinkedHashSet<String>()
+
+        // 1. User-configured custom search URL override (e.g. https://site.com/?s=%s)
+        if (customSearchUrl.isNotBlank()) {
+            val formatted = when {
+                customSearchUrl.contains("%s") -> customSearchUrl.replace("%s", encoded)
+                customSearchUrl.contains("{query}") -> customSearchUrl.replace("{query}", encoded)
+                else -> "$customSearchUrl$encoded"
+            }
+            resolveUrl(formatted, originUrl)?.let { candidateUrls.add(it) }
+        }
+
+        // 2. Detected <form> search action
         detectedSearchForm?.let { form ->
             val sep = if (form.actionUrl.contains("?")) "&" else "?"
             candidateUrls.add("${form.actionUrl}$sep${form.paramName}=$encoded")
         }
+
+        // 3. Common movie-site search endpoints
         candidateUrls.add("$originUrl/?s=$encoded")
         candidateUrls.add("$originUrl/search?q=$encoded")
         candidateUrls.add("$originUrl/search?keyword=$encoded")
         candidateUrls.add("$originUrl/search/$encoded")
 
+        val queryTokens = cleanQuery.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.length >= 2 }
+
         for (searchUrl in candidateUrls) {
             val doc = fetchDocument(searchUrl) ?: continue
-            val cards = extractCards(doc, doc.location().ifBlank { searchUrl })
+            val cards = extractAllCards(
+                doc = doc,
+                baseUrl = doc.location().ifBlank { searchUrl },
+                entryUrl = entryUrl,
+                originUrl = originUrl,
+                siteName = name
+            )
             if (cards.isNotEmpty()) {
-                val queryTokens = cleanQuery.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.length >= 2 }
                 val prioritized = cards.sortedByDescending { card ->
                     val lower = card.title.lowercase(Locale.ROOT)
                     queryTokens.count { lower.contains(it) }
                 }
-                return prioritized.take(30).map(::toSearchResponse)
+                return prioritized.take(50).map(::toSearchResponse)
             }
         }
 
-        // Local fallback over cached homepage cards (fetch homepage once if cache empty)
+        // 4. WordPress REST API search fallback
+        val wpMatches = fetchWordPressApiCards(page = 1, searchQuery = cleanQuery)
+        if (wpMatches.isNotEmpty()) {
+            return wpMatches.take(50).map(::toSearchResponse)
+        }
+
+        // 5. Local fallback over cached homepage cards
         if (cachedHomeCards.isEmpty()) {
             val homeDoc = fetchDocument(entryUrl)
             if (homeDoc != null) {
-                cachedHomeCards = extractCards(homeDoc, homeDoc.location().ifBlank { entryUrl })
+                cachedHomeCards = extractAllCards(
+                    doc = homeDoc,
+                    baseUrl = homeDoc.location().ifBlank { entryUrl },
+                    entryUrl = entryUrl,
+                    originUrl = originUrl,
+                    siteName = name
+                )
             }
         }
         val needle = cleanQuery.lowercase(Locale.ROOT)
         return cachedHomeCards
             .filter { it.title.lowercase(Locale.ROOT).contains(needle) }
-            .take(30)
+            .take(40)
             .map(::toSearchResponse)
     }
 
     override suspend fun quickSearch(query: String): List<SearchResponse> {
         if (query.trim().length < 2) return emptyList()
-        return search(query).take(12)
-    }
-
-    private fun extractEpisodes(doc: Document, baseUrl: String, defaultPoster: String?): List<Episode> {
-        val episodeSelectors = listOf(
-            ".episodios li a[href]",
-            ".episodes a[href]",
-            ".episode-list a[href]",
-            ".ep-list a[href]",
-            ".ss-list a[href]",
-            "a.ep-item[href]",
-            "a[href*=/episode]",
-            "a[href*=-episode-]",
-            "a[href*=episode=]",
-            "a[data-episode][href]"
-        )
-
-        val seen = LinkedHashSet<String>()
-        val rawLinks = ArrayList<Pair<String, String>>()
-
-        for (selector in episodeSelectors) {
-            val els = doc.select(selector)
-            for (el in els) {
-                val epUrl = resolveUrl(el.attr("href"), baseUrl) ?: continue
-                if (epUrl == baseUrl || epUrl in seen) continue
-                val epTitle = cleanTitle(
-                    el.attr("title").ifBlank { el.text() }
-                ).ifBlank { "Episode ${rawLinks.size + 1}" }
-                if (isJunkLink(epUrl, epTitle)) continue
-                seen.add(epUrl)
-                rawLinks.add(epUrl to epTitle)
-            }
-            if (rawLinks.size >= 2) break
-        }
-
-        if (rawLinks.size < 2) return emptyList()
-
-        val seasonEpRegex = Regex("""s(\d{1,2})\s*[ex]\s*(\d{1,3})""", RegexOption.IGNORE_CASE)
-        val epNumRegex = Regex("""(?:episode|ep\.?|e)\s*[-:#]?\s*(\d{1,3})""", RegexOption.IGNORE_CASE)
-        val seasonNumRegex = Regex("""(?:season|s)\s*[-:#]?\s*(\d{1,2})""", RegexOption.IGNORE_CASE)
-
-        return rawLinks.take(200).mapIndexed { index, (epUrl, epTitle) ->
-            val combined = "$epTitle $epUrl"
-            val seMatch = seasonEpRegex.find(combined)
-            val parsedSeason = seMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: seasonNumRegex.find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: 1
-            val parsedEp = seMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
-                ?: epNumRegex.find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: (index + 1)
-
-            newEpisode(
-                url = epUrl,
-                initializer = {
-                    this.name = epTitle
-                    this.season = parsedSeason
-                    this.episode = parsedEp
-                    this.posterUrl = defaultPoster
-                },
-                fix = false
-            )
-        }
+        return search(query).take(15)
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -646,7 +561,7 @@ class CustomWebWebsiteProvider(
 
         val poster = resolveUrl(doc.selectFirst("meta[property=og:image]")?.attr("content"), pageUrl)
             ?: doc.selectFirst(".poster, .thumb, .film-poster, article")?.let { extractImageUrl(it, pageUrl) }
-            ?: extractImageUrl(doc.body(), pageUrl)
+            ?: doc.body()?.let { extractImageUrl(it, pageUrl) }
 
         val plot = doc.selectFirst("meta[property=og:description]")?.attr("content")
             ?.takeIf { it.isNotBlank() }
@@ -659,27 +574,47 @@ class CustomWebWebsiteProvider(
             ?: doc.selectFirst("h1")?.text()
             ?: title
         val year = Regex("""\b(19\d{2}|20\d{2})\b""").find(yearText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val ratingScore = extractRating10(doc)
+        val durationMin = extractDurationMinutes(doc)
 
-        val tags = doc.select(".genres a, .sgeneros a, .tags a, a[rel=tag], a[href*=/genre/]")
+        val tags = doc.select(".genres a, .sgeneros a, .tags a, a[rel=tag], a[href*=/genre/], a[href*=/category/]")
             .map { it.text().trim() }
             .filter { it.length in 2..28 }
             .distinct()
-            .take(8)
+            .take(10)
 
-        val recommendations = doc.select(".related article, .related .item, .recommendations .item, .srelacionados article")
+        val recommendations = doc.select(".related article, .related .item, .recommendations .item, .srelacionados article, .similar .item")
             .mapNotNull { el ->
                 val anchor = el.selectFirst("a[href]") ?: return@mapNotNull null
                 val recUrl = resolveUrl(anchor.attr("href"), pageUrl) ?: return@mapNotNull null
                 if (recUrl == pageUrl) return@mapNotNull null
                 val recTitle = cleanTitle(anchor.attr("title").ifBlank { el.selectFirst("h2,h3,h4,.title")?.text() ?: anchor.text() })
-                if (isJunkLink(recUrl, recTitle)) return@mapNotNull null
+                if (isJunkLink(recUrl, recTitle, entryUrl, originUrl)) return@mapNotNull null
                 val recPoster = extractImageUrl(el, pageUrl)
                 toSearchResponse(ScrapedCard(recTitle, recUrl, recPoster, inferTvType(recUrl, recTitle)))
             }
             .distinctBy { it.url }
-            .take(12)
+            .take(16)
 
-        val episodes = extractEpisodes(doc, pageUrl, poster)
+        val episodes = extractEpisodes(
+            doc = doc,
+            baseUrl = pageUrl,
+            defaultPoster = poster,
+            entryUrl = entryUrl,
+            originUrl = originUrl
+        ) { epUrl, epTitle, seasonNum, epNum, epPoster ->
+            newEpisode(
+                url = epUrl,
+                initializer = {
+                    this.name = epTitle
+                    this.season = seasonNum
+                    this.episode = epNum
+                    this.posterUrl = epPoster
+                },
+                fix = false
+            )
+        }
+
         if (episodes.size >= 2) {
             return newTvSeriesLoadResponse(
                 name = title,
@@ -691,6 +626,8 @@ class CustomWebWebsiteProvider(
                 this.backgroundPosterUrl = poster
                 this.plot = plot
                 this.year = year
+                this.score = ratingScore
+                this.duration = durationMin
                 this.tags = tags
                 if (recommendations.isNotEmpty()) this.recommendations = recommendations
             }
@@ -709,6 +646,8 @@ class CustomWebWebsiteProvider(
             this.backgroundPosterUrl = poster
             this.plot = plot
             this.year = year
+            this.score = ratingScore
+            this.duration = durationMin
             this.tags = tags
             if (recommendations.isNotEmpty()) this.recommendations = recommendations
         }
@@ -725,7 +664,6 @@ class CustomWebWebsiteProvider(
         val cleanUrl = httpsify(rawUrl.trim().replace("\\/", "/").replace("&amp;", "&"))
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) return false
         val lower = cleanUrl.lowercase(Locale.ROOT)
-        // Skip obvious non-video assets
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") ||
             lower.endsWith(".webp") || lower.endsWith(".gif") || lower.endsWith(".svg") ||
             lower.endsWith(".css") || lower.endsWith(".js") || lower.contains("google-analytics") ||
@@ -735,7 +673,8 @@ class CustomWebWebsiteProvider(
         if (!emittedUrls.add(cleanUrl)) return false
 
         val mergedHeaders = LinkedHashMap<String, String>().apply {
-            put("User-Agent", headers["User-Agent"] ?: USER_AGENT)
+            put("User-Agent", headers["User-Agent"] ?: effectiveUserAgent())
+            if (customCookie.isNotBlank()) put("Cookie", customCookie.trim())
             headers.forEach { (k, v) ->
                 if (!k.equals("Host", true) && !k.equals("Content-Length", true)) {
                     put(k, v)
@@ -745,6 +684,7 @@ class CustomWebWebsiteProvider(
 
         val isHls = lower.contains(".m3u8") || lower.contains("m3u8") || lower.contains("master.txt")
         val isDash = lower.contains(".mpd")
+        val inferredQuality = inferQualityInt(label, cleanUrl)
 
         if (isHls) {
             val generated = runCatching {
@@ -771,7 +711,7 @@ class CustomWebWebsiteProvider(
                 ) {
                     this.referer = refererUrl
                     this.headers = mergedHeaders
-                    this.quality = getQualityFromName(cleanUrl)
+                    this.quality = inferredQuality
                 }
             )
             return true
@@ -787,12 +727,18 @@ class CustomWebWebsiteProvider(
             ) {
                 this.referer = refererUrl
                 this.headers = mergedHeaders
-                this.quality = getQualityFromName(cleanUrl).takeIf { it != Qualities.Unknown.value }
-                    ?: Qualities.Unknown.value
+                this.quality = inferredQuality
             }
         )
         return true
     }
+
+    private data class PageScanResult(
+        val foundDirect: Boolean,
+        val embedUrls: List<String>,
+        val buttonLinks: List<DiscoveredButtonLink>,
+        val redirectUrl: String?
+    )
 
     private suspend fun scanHtmlForMedia(
         doc: Document,
@@ -802,12 +748,12 @@ class CustomWebWebsiteProvider(
         emittedSubs: MutableSet<String>,
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
-    ): Pair<Boolean, List<String>> {
+    ): PageScanResult {
         var found = false
         val embedUrls = LinkedHashSet<String>()
         val headers = defaultHeaders(refererUrl)
 
-        // 1. Subtitles from <track> and raw HTML
+        // 1. Subtitles from <track>
         doc.select("track[src]").forEach { track ->
             val subUrl = resolveUrl(track.attr("src"), pageUrl) ?: return@forEach
             if (emittedSubs.add(subUrl)) {
@@ -826,18 +772,23 @@ class CustomWebWebsiteProvider(
             }
         }
 
-        // 3. Direct media download/watch links
+        // 3. Direct media download/watch <a href> (mp4, mkv, m3u8, webm, etc.)
         doc.select("a[href]").forEach { a ->
             val href = resolveUrl(a.attr("href"), pageUrl) ?: return@forEach
             val lower = href.lowercase(Locale.ROOT)
-            if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(lower)) {
-                if (emitPlayableStream(href, pageUrl, headers, "${this.name} Stream", emittedUrls, callback)) {
+            val btnLabel = cleanTitle(a.text()).take(32)
+            if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(lower) ||
+                lower.contains("videoplayback") ||
+                lower.contains("googleusercontent.com")
+            ) {
+                val label = if (btnLabel.isNotBlank()) "${this.name} • $btnLabel" else "${this.name} Direct"
+                if (emitPlayableStream(href, pageUrl, headers, label, emittedUrls, callback)) {
                     found = true
                 }
             }
         }
 
-        // 4. Scripts (raw + unpacked JS + JWPlayer)
+        // 4. Scripts (raw + unpacked JS + JWPlayer + Base64 URLs)
         val rawHtml = doc.html()
         val unpackedChunks = StringBuilder()
         doc.select("script").forEach { script ->
@@ -871,11 +822,11 @@ class CustomWebWebsiteProvider(
             if (jwFound) found = true
         }
 
-        // Regex scan for direct stream URLs inside JS / JSON
+        // Regex scan for direct stream URLs & subtitles inside JS / JSON
         val unescapedText = combinedText.replace("\\/", "/")
         MEDIA_URL_REGEX.findAll(unescapedText).forEach { match ->
             val candidate = match.value.trimEnd('"', '\'', '\\', ')', ',', ' ')
-            if (emitPlayableStream(candidate, pageUrl, headers, "${this.name} HLS/MP4", emittedUrls, callback)) {
+            if (emitPlayableStream(candidate, pageUrl, headers, "${this.name} Stream", emittedUrls, callback)) {
                 found = true
             }
         }
@@ -886,32 +837,50 @@ class CustomWebWebsiteProvider(
             }
         }
 
+        // Base64-encoded stream or embed URLs
+        for (decoded in extractBase64Urls(combinedText).take(10)) {
+            if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(decoded.lowercase(Locale.ROOT))) {
+                if (emitPlayableStream(decoded, pageUrl, headers, "${this.name} Direct", emittedUrls, callback)) {
+                    found = true
+                }
+            } else {
+                embedUrls.add(decoded)
+            }
+        }
+
         // 5. Collect iframes & player embed attributes
-        doc.select("iframe[src], iframe[data-src], iframe[data-lazy-src], [data-embed], [data-video], [data-player-src]").forEach { el ->
+        doc.select(
+            "iframe[src], iframe[data-src], iframe[data-lazy-src], iframe[data-litespeed-src], " +
+                "[data-embed], [data-video], [data-player-src], [data-iframe], [data-link]"
+        ).forEach { el ->
             val candidates = listOf(
                 el.attr("src"),
                 el.attr("data-src"),
                 el.attr("data-lazy-src"),
+                el.attr("data-litespeed-src"),
                 el.attr("data-embed"),
                 el.attr("data-video"),
-                el.attr("data-player-src")
+                el.attr("data-player-src"),
+                el.attr("data-iframe"),
+                el.attr("data-link")
             )
             for (cand in candidates) {
                 val resolved = resolveUrl(cand, pageUrl) ?: continue
                 val lower = resolved.lowercase(Locale.ROOT)
                 if (lower.contains("googletagmanager") || lower.contains("facebook.com/plugins") ||
                     lower.contains("disqus.com") || lower.contains("recaptcha") ||
-                    lower.contains("doubleclick") || lower.contains("adservice")
+                    lower.contains("doubleclick") || lower.contains("adservice") ||
+                    lower.contains("youtube.com/embed") && doc.select("iframe").size > 1
                 ) continue
                 embedUrls.add(resolved)
             }
         }
 
-        // 6. Support common WordPress DooPlay AJAX player options
+        // 6. Support WordPress DooPlay AJAX player options
         val dooOptions = doc.select("li.dooplay_player_option[data-post][data-nume][data-type]")
         if (dooOptions.isNotEmpty()) {
             val ajaxUrl = "$originUrl/wp-admin/admin-ajax.php"
-            for (opt in dooOptions.take(5)) {
+            for (opt in dooOptions.take(6)) {
                 val post = opt.attr("data-post")
                 val nume = opt.attr("data-nume")
                 val type = opt.attr("data-type")
@@ -935,7 +904,53 @@ class CustomWebWebsiteProvider(
             }
         }
 
-        return found to embedUrls.toList()
+        // 7. Collect Watch / Download / Hoster buttons on the page
+        val buttonLinks = collectWatchAndDownloadButtons(doc, pageUrl, originUrl)
+        val redirectUrl = extractRedirectTarget(doc, pageUrl)
+
+        return PageScanResult(
+            foundDirect = found,
+            embedUrls = embedUrls.toList(),
+            buttonLinks = buttonLinks,
+            redirectUrl = redirectUrl
+        )
+    }
+
+    private suspend fun tryResolveUrlWithExtractorOrFastPath(
+        targetUrl: String,
+        refererUrl: String,
+        labelHint: String,
+        emittedUrls: MutableSet<String>,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        // Fast-path direct open file host (Pixeldrain, Dropbox) -> instant Play + Download
+        resolveDirectFileHostUrl(targetUrl)?.let { (directUrl, hostLabel) ->
+            val label = if (labelHint.isNotBlank()) "$hostLabel • $labelHint" else hostLabel
+            if (emitPlayableStream(directUrl, refererUrl, defaultHeaders(refererUrl), label, emittedUrls, callback)) {
+                return true
+            }
+        }
+
+        // Direct stream extension check
+        if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(targetUrl.lowercase(Locale.ROOT))) {
+            val label = if (labelHint.isNotBlank()) "${this.name} • $labelHint" else "${this.name} Stream"
+            if (emitPlayableStream(targetUrl, refererUrl, defaultHeaders(refererUrl), label, emittedUrls, callback)) {
+                return true
+            }
+        }
+
+        // CloudStream built-in 100+ extractors (Streamtape, Dood, Filemoon, Vidhide, Mixdrop, HubCloud, GDFlix, etc.)
+        return runCatching {
+            var emittedByExtractor = false
+            loadExtractor(targetUrl, refererUrl, subtitleCallback) { link ->
+                if (emittedUrls.add(link.url)) {
+                    emittedByExtractor = true
+                    callback(link)
+                }
+            }
+            emittedByExtractor
+        }.getOrDefault(false)
     }
 
     override suspend fun loadLinks(
@@ -946,27 +961,24 @@ class CustomWebWebsiteProvider(
     ): Boolean {
         val emittedUrls = HashSet<String>()
         val emittedSubs = HashSet<String>()
+        val visitedPages = HashSet<String>()
         var foundAny = false
 
-        // Stage 1: Direct playable stream URL
-        if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(data.lowercase(Locale.ROOT))) {
-            return emitPlayableStream(
-                rawUrl = data,
-                refererUrl = "$originUrl/",
-                headers = defaultHeaders(),
-                label = "${this.name} Stream",
-                emittedUrls = emittedUrls,
-                callback = callback
-            )
+        // Stage 1: Direct playable stream or fast-path file host URL
+        if (tryResolveUrlWithExtractorOrFastPath(data, "$originUrl/", "", emittedUrls, subtitleCallback, callback)) {
+            if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(data.lowercase(Locale.ROOT))) return true
+            foundAny = true
         }
 
-        // Stage 2: Fetch page & inspect HTML/JS/iframes
-        val doc = fetchDocument(data)
+        // Stage 2: Fetch movie/episode page & deeply scan media, iframes, hosters, and download/watch mirrors
         val discoveredEmbeds = LinkedHashSet<String>()
+        val doc = fetchDocument(data)
 
         if (doc != null) {
             val pageUrl = doc.location().ifBlank { data }
-            val (directFound, embeds) = scanHtmlForMedia(
+            visitedPages.add(pageUrl)
+
+            val scan = scanHtmlForMedia(
                 doc = doc,
                 pageUrl = pageUrl,
                 refererUrl = "$originUrl/",
@@ -975,48 +987,135 @@ class CustomWebWebsiteProvider(
                 subtitleCallback = subtitleCallback,
                 callback = callback
             )
-            if (directFound) foundAny = true
-            discoveredEmbeds.addAll(embeds)
+            if (scan.foundDirect) foundAny = true
+            discoveredEmbeds.addAll(scan.embedUrls)
 
-            // Try built-in CloudStream extractors + 1-level iframe inspection for each embed
-            for (embedUrl in embeds.take(8)) {
-                val extractorWorked = runCatching {
-                    var emittedByExtractor = false
-                    loadExtractor(embedUrl, pageUrl, subtitleCallback) { link ->
-                        if (emittedUrls.add(link.url)) {
-                            emittedByExtractor = true
+            // 2a. Resolve iframes & embed URLs via CloudStream extractors + 1-level iframe inspection
+            for (embedUrl in scan.embedUrls.take(10)) {
+                val worked = tryResolveUrlWithExtractorOrFastPath(
+                    targetUrl = embedUrl,
+                    refererUrl = pageUrl,
+                    labelHint = "",
+                    emittedUrls = emittedUrls,
+                    subtitleCallback = subtitleCallback,
+                    callback = callback
+                )
+                if (worked) {
+                    foundAny = true
+                    continue
+                }
+                if (visitedPages.add(embedUrl)) {
+                    val iframeDoc = fetchDocument(embedUrl, referer = pageUrl) ?: continue
+                    val iframeLoc = iframeDoc.location().ifBlank { embedUrl }
+                    val nestedScan = scanHtmlForMedia(
+                        doc = iframeDoc,
+                        pageUrl = iframeLoc,
+                        refererUrl = pageUrl,
+                        emittedUrls = emittedUrls,
+                        emittedSubs = emittedSubs,
+                        subtitleCallback = subtitleCallback,
+                        callback = callback
+                    )
+                    if (nestedScan.foundDirect) foundAny = true
+                    nestedScan.embedUrls.take(4).forEach { nested ->
+                        discoveredEmbeds.add(nested)
+                        if (tryResolveUrlWithExtractorOrFastPath(nested, iframeLoc, "", emittedUrls, subtitleCallback, callback)) {
                             foundAny = true
-                            callback(link)
                         }
                     }
-                    emittedByExtractor
-                }.getOrDefault(false)
+                    nestedScan.buttonLinks.filter { it.isKnownHoster }.take(4).forEach { btn ->
+                        if (tryResolveUrlWithExtractorOrFastPath(btn.url, iframeLoc, btn.label, emittedUrls, subtitleCallback, callback)) {
+                            foundAny = true
+                        }
+                    }
+                }
+            }
 
-                if (!extractorWorked) {
-                    val iframeDoc = fetchDocument(embedUrl, referer = pageUrl)
-                    if (iframeDoc != null) {
-                        val iframeLoc = iframeDoc.location().ifBlank { embedUrl }
-                        val (nestedFound, nestedEmbeds) = scanHtmlForMedia(
-                            doc = iframeDoc,
-                            pageUrl = iframeLoc,
-                            refererUrl = pageUrl,
-                            emittedUrls = emittedUrls,
-                            emittedSubs = emittedSubs,
-                            subtitleCallback = subtitleCallback,
-                            callback = callback
-                        )
-                        if (nestedFound) foundAny = true
-                        nestedEmbeds.take(3).forEach { nested ->
-                            discoveredEmbeds.add(nested)
-                            runCatching {
-                                loadExtractor(nested, iframeLoc, subtitleCallback) { link ->
-                                    if (emittedUrls.add(link.url)) {
-                                        foundAny = true
-                                        callback(link)
-                                    }
-                                }
+            // 2b. Resolve Watch / Download / Hoster buttons on the page (enables BOTH Play & Download on WP movie sites!)
+            val hosterButtons = scan.buttonLinks.filter { it.isKnownHoster }.take(10)
+            for (btn in hosterButtons) {
+                if (tryResolveUrlWithExtractorOrFastPath(btn.url, pageUrl, btn.label, emittedUrls, subtitleCallback, callback)) {
+                    foundAny = true
+                } else if (visitedPages.add(btn.url)) {
+                    // Inspect hoster/cloud landing page directly for direct download/stream buttons
+                    val hostDoc = fetchDocument(btn.url, referer = pageUrl) ?: continue
+                    val hostLoc = hostDoc.location().ifBlank { btn.url }
+                    val hostScan = scanHtmlForMedia(
+                        doc = hostDoc,
+                        pageUrl = hostLoc,
+                        refererUrl = pageUrl,
+                        emittedUrls = emittedUrls,
+                        emittedSubs = emittedSubs,
+                        subtitleCallback = subtitleCallback,
+                        callback = callback
+                    )
+                    if (hostScan.foundDirect) foundAny = true
+                    hostScan.redirectUrl?.let { redir ->
+                        if (tryResolveUrlWithExtractorOrFastPath(redir, hostLoc, btn.label, emittedUrls, subtitleCallback, callback)) {
+                            foundAny = true
+                        }
+                    }
+                    hostScan.embedUrls.take(3).forEach { u ->
+                        discoveredEmbeds.add(u)
+                        if (tryResolveUrlWithExtractorOrFastPath(u, hostLoc, btn.label, emittedUrls, subtitleCallback, callback)) {
+                            foundAny = true
+                        }
+                    }
+                }
+            }
+
+            // 2c. Follow intermediate Watch / Download landing pages (e.g. "Download 720p/1080p", "Watch Online")
+            val intermediateButtons = scan.buttonLinks
+                .filter { it.isIntermediatePage && it.url !in visitedPages }
+                .take(5)
+            for (btn in intermediateButtons) {
+                if (!visitedPages.add(btn.url)) continue
+                val hopDoc = fetchDocument(btn.url, referer = pageUrl) ?: continue
+                var hopLoc = hopDoc.location().ifBlank { btn.url }
+                var hopScan = scanHtmlForMedia(
+                    doc = hopDoc,
+                    pageUrl = hopLoc,
+                    refererUrl = pageUrl,
+                    emittedUrls = emittedUrls,
+                    emittedSubs = emittedSubs,
+                    subtitleCallback = subtitleCallback,
+                    callback = callback
+                )
+                if (hopScan.foundDirect) foundAny = true
+
+                // Follow client-side meta/JS redirect 1 extra hop if present
+                hopScan.redirectUrl?.let { redir ->
+                    if (visitedPages.add(redir)) {
+                        if (tryResolveUrlWithExtractorOrFastPath(redir, hopLoc, btn.label, emittedUrls, subtitleCallback, callback)) {
+                            foundAny = true
+                        } else {
+                            val hop2Doc = fetchDocument(redir, referer = hopLoc)
+                            if (hop2Doc != null) {
+                                hopLoc = hop2Doc.location().ifBlank { redir }
+                                hopScan = scanHtmlForMedia(
+                                    doc = hop2Doc,
+                                    pageUrl = hopLoc,
+                                    refererUrl = btn.url,
+                                    emittedUrls = emittedUrls,
+                                    emittedSubs = emittedSubs,
+                                    subtitleCallback = subtitleCallback,
+                                    callback = callback
+                                )
+                                if (hopScan.foundDirect) foundAny = true
                             }
                         }
+                    }
+                }
+
+                for (embed in hopScan.embedUrls.take(4)) {
+                    discoveredEmbeds.add(embed)
+                    if (tryResolveUrlWithExtractorOrFastPath(embed, hopLoc, btn.label, emittedUrls, subtitleCallback, callback)) {
+                        foundAny = true
+                    }
+                }
+                for (subBtn in hopScan.buttonLinks.filter { it.isKnownHoster }.take(6)) {
+                    if (tryResolveUrlWithExtractorOrFastPath(subBtn.url, hopLoc, subBtn.label, emittedUrls, subtitleCallback, callback)) {
+                        foundAny = true
                     }
                 }
             }
@@ -1025,14 +1124,14 @@ class CustomWebWebsiteProvider(
         // Stage 3: WebView stream sniffer fallback for JS-obfuscated / dynamic streaming players
         if (!foundAny) {
             val snifferTargets = buildList {
-                discoveredEmbeds.take(2).forEach { add(it to data) }
+                discoveredEmbeds.take(3).forEach { add(it to data) }
                 add(data to "$originUrl/")
             }
 
             val autoPlayScript = """
                 (function() {
                     try {
-                        var selectors = ['.vjs-big-play-button', '.jw-icon-display', '.plyr__control--overlaid', '.play-button', '.play-btn', 'button[aria-label*="Play"]', 'video'];
+                        var selectors = ['.vjs-big-play-button', '.jw-icon-display', '.plyr__control--overlaid', '.play-button', '.play-btn', 'button[aria-label*="Play"]', '.watch-btn', 'video'];
                         for (var i = 0; i < selectors.length; i++) {
                             var el = document.querySelector(selectors[i]);
                             if (el && !el.dataset.csClicked) {
@@ -1091,32 +1190,5 @@ class CustomWebWebsiteProvider(
         }
 
         return foundAny
-    }
-
-    companion object {
-        private val DIRECT_STREAM_EXT_REGEX = Regex(
-            """\.(m3u8|mp4|mpd|webm|mkv|m4v|mov)(\?|$|#)""",
-            RegexOption.IGNORE_CASE
-        )
-
-        private val MEDIA_URL_REGEX = Regex(
-            """https?://[^\s"'<>\\]+?\.(?:m3u8|mp4|mpd|webm|mkv)(?:\?[^\s"'<>\\]*)?""",
-            RegexOption.IGNORE_CASE
-        )
-
-        private val SUBTITLE_URL_REGEX = Regex(
-            """https?://[^\s"'<>\\]+?\.(?:vtt|srt)(?:\?[^\s"'<>\\]*)?""",
-            RegexOption.IGNORE_CASE
-        )
-
-        private val SNIFFER_MEDIA_REGEX = Regex(
-            """(?i)(\.(m3u8|mp4|mpd|webm|mkv)(\?|$|#)|/master\.txt(\?|$)|/playlist\.m3u8|manifest\.mpd)""",
-            RegexOption.IGNORE_CASE
-        )
-
-        private val SNIFFER_SUB_REGEX = Regex(
-            """(?i)\.(vtt|srt)(\?|$)""",
-            RegexOption.IGNORE_CASE
-        )
     }
 }
