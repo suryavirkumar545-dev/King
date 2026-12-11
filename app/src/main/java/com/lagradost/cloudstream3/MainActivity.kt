@@ -1399,7 +1399,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                             val installed = PluginManager.getPluginsOnline().toList() + PluginManager.getPluginsLocal().toList()
                             for (plugin in installed) {
                                 val internalLower = plugin.internalName.lowercase()
-                                val urlLower = plugin.url.lowercase()
+                                val urlLower = plugin.url?.lowercase().orEmpty()
                                 val pathLower = plugin.filePath.lowercase()
                                 if (blockedNames.any { key ->
                                         internalLower.contains(key) || urlLower.contains(key) || pathLower.contains(key)
