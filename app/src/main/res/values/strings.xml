@@ -945,6 +945,14 @@
     <string name="custom_websites_no_match_title">No matching websites</string>
     <string name="custom_websites_no_match_desc">Try clearing your search or switching the filter chip above.</string>
     <string name="custom_websites_enable_first_toast">Turn ON the switch first to open %s on Home</string>
+    <string name="custom_web_opening_interactive_player">Opening Smart Web Player — tap Play or Download on page</string>
+    <string name="custom_web_browser_sniffer_hint">Tap Play or Download on the website — video streams will be detected automatically below.</string>
+    <string name="custom_web_stream_found_fmt">%1$d Video Stream Found • %2$s</string>
+    <string name="custom_web_all_streams">All Streams</string>
+    <string name="custom_web_play_in_player">Play in Player</string>
+    <string name="custom_web_download_captured_toast">Download link captured — tap Play or Download below</string>
+    <string name="custom_web_download_started_fmt">Downloading %s</string>
+    <string name="custom_web_hls_play_tip">HLS live/adaptive stream — opening directly in App Player</string>
 
     <!-- Player Pro Tools (Equalizer, Display Filters, Bookmarks, Snapshot, Stats HUD, Jump-to-Time, PiP) -->
     <string name="player_eq_short">EQ</string>

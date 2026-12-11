@@ -75,6 +75,7 @@ sealed class UrlValidationResult {
  */
 object CustomWebsiteManager {
     private const val STORAGE_KEY = "USER_CUSTOM_WEBSITES_V1"
+    private const val SEED_RAREANIMES_KEY = "SEEDED_CUSTOM_SITE_RAREANIMES_V1"
     internal const val CUSTOM_WEBSITE_PLUGIN_TAG = "__custom_user_website__"
 
     private val backupJson = Json {
@@ -84,7 +85,46 @@ object CustomWebsiteManager {
         isLenient = true
     }
 
+    private fun ensureDefaultSitesSeeded() {
+        val alreadySeeded = runCatching { getKey<Boolean>(SEED_RAREANIMES_KEY) == true }.getOrDefault(false)
+        if (alreadySeeded) return
+
+        runCatching {
+            val current = (getKey<Array<UserCustomWebsite>>(STORAGE_KEY)?.toList() ?: emptyList()).toMutableList()
+            val targetUrl = "https://www.rareanimes.foo/"
+            val exists = current.any {
+                it.url.trimEnd('/').equals(targetUrl.trimEnd('/'), ignoreCase = true)
+            }
+            if (!exists) {
+                current.add(
+                    0,
+                    UserCustomWebsite(
+                        id = "preset-rareanimes-foo",
+                        name = "RareAnimes",
+                        url = targetUrl,
+                        type = CustomWebsiteType.WEB_BOOKMARK,
+                        createdAt = System.currentTimeMillis(),
+                        isEnabled = true,
+                        isPinned = true,
+                        language = "hi",
+                        customSearchUrl = "https://www.rareanimes.foo/?s=%s"
+                    )
+                )
+                setKey(STORAGE_KEY, current.toTypedArray())
+
+                // Include in custom search filters if user previously customized search providers
+                val selectedSearch = DataStoreHelper.searchPreferenceProviders.toMutableList()
+                if (selectedSearch.isNotEmpty() && !selectedSearch.contains("RareAnimes")) {
+                    selectedSearch.add("RareAnimes")
+                    DataStoreHelper.searchPreferenceProviders = selectedSearch
+                }
+            }
+            setKey(SEED_RAREANIMES_KEY, true)
+        }
+    }
+
     fun getWebsites(): List<UserCustomWebsite> {
+        ensureDefaultSitesSeeded()
         return getKey<Array<UserCustomWebsite>>(STORAGE_KEY)?.toList() ?: emptyList()
     }
 

@@ -450,7 +450,11 @@ suspend fun loadExtractor(
         } catch (_: Exception) {
             schemaStripRegex.replace(extractor.mainUrl, "").substringBefore('/').lowercase()
         }
-        if (extractorHost.isNotEmpty() && (cleanHost == extractorHost || cleanHost.endsWith(".$extractorHost") || cleanUrl.startsWith(extractor.mainUrl, ignoreCase = true))) {
+        val wildcardMatch = extractorHost.endsWith(".*") && run {
+            val prefix = extractorHost.removeSuffix("*")
+            cleanHost.startsWith(prefix) || cleanHost.contains(".$prefix")
+        }
+        if (extractorHost.isNotEmpty() && (wildcardMatch || cleanHost == extractorHost || cleanHost.endsWith(".$extractorHost") || cleanUrl.startsWith(extractor.mainUrl, ignoreCase = true))) {
             extractor.getSafeUrl(cleanUrl, referer, subtitleCallback, callback)
             return true
         }

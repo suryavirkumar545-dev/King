@@ -46,6 +46,12 @@ internal data class DiscoveredButtonLink(
     val isIntermediatePage: Boolean
 )
 
+internal data class DiscoveredFormSubmit(
+    val actionUrl: String,
+    val method: String,
+    val fields: Map<String, String>
+)
+
 /**
  * Modular HTML/JSON-LD/Base64 scraping & link-discovery helpers used by [CustomWebWebsiteProvider].
  * Designed to extract complete catalogs, homepage sections, multi-season episodes,
@@ -69,7 +75,7 @@ internal object CustomWebScraperHelper {
     )
 
     val SNIFFER_MEDIA_REGEX = Regex(
-        """(?i)(\.(m3u8|mp4|mpd|webm|mkv)(\?|$|#)|/master\.txt(\?|$)|/playlist\.m3u8|manifest\.mpd|videoplayback)""",
+        """(?i)(\.(m3u8|mp4|mpd|webm|mkv|m4v)(\?|$|#)|/master\.txt(\?|$)|/playlist\.m3u8|manifest\.mpd|videoplayback|googleusercontent\.com|/api/file/|mime=video|/hls/|\.r2\.dev/|hubcdn)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -106,27 +112,30 @@ internal object CustomWebScraperHelper {
     )
 
     private val KNOWN_HOSTER_DOMAINS = listOf(
-        "hubcloud", "gdflix", "vcloud", "filepress", "gdtot", "hubdrive", "nexdrive",
-        "pixeldrain", "gofile", "streamtape", "strtape", "dood", "ds2play", "d000d",
-        "d0000d", "do0od", "filemoon", "moonmov", "vidhide", "dhtpre", "peytonepre",
-        "mixdrop", "mdy48tn97", "voe.sx", "voe.", "mp4upload", "streamwish", "wishfast",
-        "awish", "dwish", "mwish", "luluvdo", "lulustream", "ok.ru", "odnoklassniki",
-        "vk.com", "send.cm", "buzzheavier", "mediafire", "mega.nz", "racaty",
-        "krakenfiles", "streamlare", "upstream", "vidoza", "vidmoly", "vidsrc",
-        "embedsu", "2embed", "superembed", "moviesapi", "multiembed", "fastdl",
+        "hubcloud", "hubcdn", "gdflix", "gdshare", "vcloud", "cloudhub", "filepress", "gdtot",
+        "hubdrive", "nexdrive", "driveseed", "driveleech", "katdrive", "pixeldrain", "gofile",
+        "streamtape", "strtape", "dood", "ds2play", "d000d", "d0000d", "do0od", "filemoon",
+        "moonmov", "vidhide", "dhtpre", "peytonepre", "mixdrop", "mdy48tn97", "voe.sx", "voe.",
+        "mp4upload", "streamwish", "wishfast", "awish", "dwish", "mwish", "luluvdo", "lulustream",
+        "ok.ru", "odnoklassniki", "vk.com", "send.cm", "buzzheavier", "bzzhr", "mediafire",
+        "mega.nz", "racaty", "krakenfiles", "streamlare", "upstream", "vidoza", "vidmoly",
+        "vidsrc", "embedsu", "2embed", "superembed", "moviesapi", "multiembed", "fastdl",
         "fembed", "dropload", "filelions", "sbembed", "uqload", "vudeo", "yourupload",
-        "sibnet", "rubystream", "streamruby", "vidguard", "listeamed", "abyss",
-        "hydrax", "short.icu", "rpmvid", "upnshare", "fastlinks", "gdlink", "filebee",
-        "directlink", "myvidplay", "vidplay", "megacloud", "rabbitstream", "kwik.",
-        "aniwave", "dailymotion", "vimeo.com", "archive.org", "odysee.com", "rumble.com",
-        "bitchute.com", "streamable.com", "dropbox.com", "drive.google.com"
+        "sibnet", "rubystream", "streamruby", "vidguard", "listeamed", "abyss", "hydrax",
+        "short.icu", "rpmvid", "upnshare", "fastlinks", "gdlink", "filebee", "directlink",
+        "myvidplay", "vidplay", "megacloud", "rabbitstream", "kwik.", "aniwave", "dailymotion",
+        "vimeo.com", "archive.org", "odysee.com", "rumble.com", "bitchute.com", "streamable.com",
+        "dropbox.com", "drive.google.com", "mdrive", "hblinks", "fxlinks", "ozolinks", "moviesleech",
+        "vplink", "droplink", "extralinks", "linkmake", "gamerxyt", "carnewz", "cryptoinsights"
     )
 
     private val WATCH_DOWNLOAD_KEYWORDS = listOf(
-        "download", "watch", "play", "stream", "server", "mirror", "direct",
-        "instant", "fast", "g-direct", "gdrive", "hubcloud", "gdflix", "vcloud",
-        "480p", "720p", "1080p", "2160p", "4k", "hevc", "web-dl", "bluray",
-        "hdrip", "dual audio", "hindi", "english", "get link", "click here", "links"
+        "download", "watch", "play", "stream", "server", "mirror", "direct", "online",
+        "instant", "fast", "g-direct", "gdrive", "hubcloud", "gdflix", "vcloud", "fsl",
+        "480p", "720p", "1080p", "2160p", "4k", "hevc", "web-dl", "webrip", "bluray",
+        "hdrip", "dual audio", "hindi", "english", "get link", "click here", "links",
+        "mb]", "gb]", " mb", " gb", "episode", "ep ", "part ", "zip", "single", "cloud",
+        "player", "embed", "hd ", "sd ", "cam", "hq "
     )
 
     fun resolveUrl(raw: String?, baseUrl: String): String? {
@@ -620,13 +629,21 @@ internal object CustomWebScraperHelper {
             if (rawLinks.size >= 2) break
         }
 
-        // 3. WordPress / Indian movie-site download-link episodes ("Episode 1", "Ep 01", "S01E01")
+        // 3. WordPress / Anime-site download & table episodes ("Episode 1", "Ep 01", "S01E01")
         if (rawLinks.size < 2) {
             val contentRoot = doc.selectFirst(".entry-content, .post-content, article, main") ?: doc.body()
             val epLabelRegex = Regex("""\b(?:episode|ep\.?)\s*0*(\d{1,3})\b|\bs\d{1,2}\s*e\d{1,3}\b""", RegexOption.IGNORE_CASE)
             for (a in contentRoot?.select("a[href]").orEmpty()) {
-                val label = cleanTitle(a.text().ifBlank { a.attr("title") })
-                if (!epLabelRegex.containsMatchIn(label)) continue
+                val anchorText = cleanTitle(a.text().ifBlank { a.attr("title") })
+                val rowContext = a.closest("tr")?.text()?.let { cleanTitle(it) }.orEmpty()
+                val label = when {
+                    epLabelRegex.containsMatchIn(anchorText) -> anchorText
+                    rowContext.length in 4..120 && epLabelRegex.containsMatchIn(rowContext) -> {
+                        val epMatch = epLabelRegex.find(rowContext)?.value.orEmpty()
+                        if (anchorText.isNotBlank() && !anchorText.equals(epMatch, true)) "$epMatch — $anchorText" else epMatch
+                    }
+                    else -> continue
+                }
                 val epUrl = resolveUrl(a.attr("href"), baseUrl) ?: continue
                 if (epUrl == baseUrl || epUrl in seen) continue
                 if (isJunkLink(epUrl, label, entryUrl, originUrl)) continue
@@ -754,18 +771,23 @@ internal object CustomWebScraperHelper {
 
             val hrefHost = runCatching { URI(href).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
             val intermediatePath = Regex(
-                """/(download|watch|play|link|links|dl|mirror|get|go|out|redirect|embed|player|file|drive|cloud)/""",
+                """/(download|watch|play|link|links|dl|mirror|get|go|out|redirect|embed|player|file|drive|cloud|pack|archives|episode|ep|d|f|v)/""",
                 RegexOption.IGNORE_CASE
             ).containsMatchIn(lowerHref)
 
-            if (hoster || (hasWatchKeyword && (intermediatePath || hrefHost != pageHost || label.length in 3..45))) {
+            // Also treat button-styled anchors or external content-area links on movie pages as valid mirror hops
+            val isStyledButton = a.hasClass("btn") || a.hasClass("button") || a.hasClass("maxbutton") ||
+                a.hasClass("dwd-button") || a.hasClass("dl-btn") || a.hasClass("wp-block-button__link") ||
+                a.selectFirst("button") != null || a.parent()?.tagName() in setOf("h3", "h4", "h5", "strong")
+
+            if (hoster || isStyledButton || (hasWatchKeyword && (intermediatePath || hrefHost != pageHost || label.length in 2..80))) {
                 seen.add(href)
                 results.add(
                     DiscoveredButtonLink(
                         url = href,
-                        label = label.ifBlank { hrefHost.ifBlank { "Server" } }.take(40),
+                        label = label.ifBlank { hrefHost.ifBlank { "Server" } }.take(48),
                         isKnownHoster = hoster,
-                        isIntermediatePage = !hoster && (intermediatePath || hasWatchKeyword)
+                        isIntermediatePage = !hoster && (intermediatePath || hasWatchKeyword || isStyledButton)
                     )
                 )
             }
@@ -776,11 +798,60 @@ internal object CustomWebScraperHelper {
             var score = 0
             if (btn.isKnownHoster) score += 100
             val l = btn.label.lowercase(Locale.ROOT)
+            if (l.contains("hubcloud") || l.contains("gdflix") || l.contains("vcloud") || l.contains("pixeldrain")) score += 45
             if (l.contains("1080p") || l.contains("4k") || l.contains("2160p")) score += 30
-            if (l.contains("720p")) score += 20
-            if (l.contains("instant") || l.contains("direct") || l.contains("fast") || l.contains("watch")) score += 25
+            if (l.contains("720p")) score += 25
+            if (l.contains("480p")) score += 15
+            if (l.contains("instant") || l.contains("direct") || l.contains("fast") || l.contains("watch") || l.contains("online")) score += 25
             score
         }
+    }
+
+    /**
+     * Collects URLs hidden inside onclick="..." attributes on buttons/divs/anchors.
+     */
+    fun collectOnClickUrls(doc: Document, pageUrl: String): List<String> {
+        val out = LinkedHashSet<String>()
+        val urlRegex = Regex("""(?:window\.open|location\.href|window\.location|openLink)\s*[=(]\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+        for (el in doc.select("[onclick]")) {
+            val attr = el.attr("onclick")
+            urlRegex.findAll(attr).forEach { m ->
+                resolveUrl(m.groupValues[1], pageUrl)?.let { u ->
+                    if (u != pageUrl && !u.contains("facebook.com") && !u.contains("t.me/")) {
+                        out.add(u)
+                    }
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /**
+     * Collects hidden-field download/continue/verify forms used by movie link shorteners.
+     */
+    fun collectFormSubmits(doc: Document, pageUrl: String): List<DiscoveredFormSubmit> {
+        val out = ArrayList<DiscoveredFormSubmit>()
+        for (form in doc.select("form")) {
+            // Skip search & login/comment forms
+            if (form.selectFirst("input[type=search], input[name=s], input[type=password], textarea") != null) continue
+            val hiddenInputs = form.select("input[type=hidden][name]")
+            val submitText = form.select("button, input[type=submit]").text().lowercase(Locale.ROOT)
+            val action = resolveUrl(form.attr("action").ifBlank { pageUrl }, pageUrl) ?: continue
+            val looksLikeDownloadForm = hiddenInputs.isNotEmpty() ||
+                submitText.contains("download") || submitText.contains("continue") ||
+                submitText.contains("get link") || submitText.contains("verify") ||
+                submitText.contains("generate") || submitText.contains("watch")
+            if (!looksLikeDownloadForm) continue
+
+            val fields = LinkedHashMap<String, String>()
+            for (inp in form.select("input[name]")) {
+                val n = inp.attr("name").trim()
+                if (n.isNotBlank()) fields[n] = inp.attr("value")
+            }
+            val method = form.attr("method").trim().ifBlank { "POST" }
+            out.add(DiscoveredFormSubmit(actionUrl = action, method = method, fields = fields))
+        }
+        return out
     }
 
     /**
@@ -796,7 +867,7 @@ internal object CustomWebScraperHelper {
 
         val html = doc.html()
         val jsRedirectRegex = Regex(
-            """(?:window\.location(?:\.href)?|location\.replace|location\.assign)\s*[=(]\s*['"](https?://[^'"]+)['"]""",
+            """(?:window\.location(?:\.href)?|location\.replace|location\.assign)\s*[=(]\s*['"](https?://[^'"]+|/[^'"]+)['"]""",
             RegexOption.IGNORE_CASE
         )
         val jsTarget = jsRedirectRegex.find(html)?.groupValues?.getOrNull(1)

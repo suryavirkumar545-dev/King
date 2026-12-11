@@ -1588,6 +1588,36 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun noLinksFound() {
         viewModel.forceClearCache = true
+
+        // For custom websites protected by Cloudflare/timers/custom web players, seamlessly open our
+        // ad-blocked Smart Stream-Sniffing Web Player so the user can watch or tap Play/Download directly!
+        val currentEp = currentMeta as? ResultEpisode
+        val provider = currentEp?.apiName?.let { getApiFromNameNull(it) }
+        val fallbackUrl = currentEp?.data?.takeIf {
+            it.startsWith("http://", true) || it.startsWith("https://", true)
+        }
+        if (provider is com.lagradost.cloudstream3.providers.CustomWebWebsiteProvider && fallbackUrl != null) {
+            val act = activity
+            val pageTitle = currentEp.headerName.takeIf { it.isNotBlank() }
+                ?: currentEp.name?.takeIf { it.isNotBlank() }
+                ?: provider.name
+            showToast(R.string.custom_web_opening_interactive_player, Toast.LENGTH_SHORT)
+            act?.popCurrentPage()
+            act?.window?.decorView?.post {
+                with(com.lagradost.cloudstream3.utils.UIHelper) {
+                    act.navigate(
+                        R.id.navigation_custom_web_browser,
+                        com.lagradost.cloudstream3.ui.settings.CustomWebBrowserFragment.newInstance(
+                            title = pageTitle,
+                            url = fallbackUrl,
+                            autoHint = true
+                        )
+                    )
+                }
+            }
+            return
+        }
+
         val hiddenLinks = viewModel.state.sortLinks(currentQualityProfile).count { !it.shouldUseLink }
 
         context?.let { ctx ->
