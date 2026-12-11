@@ -221,6 +221,11 @@ class CustomWebBrowserFragment : BaseFragment<FragmentCustomWebBrowserBinding>(
         val domProbeJs = """
             (function() {
                 try {
+                    if (typeof nextHref === 'string' && nextHref.length > 4 && !window.__csAutoStepped) {
+                        window.__csAutoStepped = true;
+                        window.location.href = nextHref;
+                        return '';
+                    }
                     var v = document.querySelector('video[src], video source[src], source[src]');
                     if (v) {
                         var s = v.currentSrc || v.src || v.getAttribute('src');

@@ -1593,7 +1593,13 @@ class GeneratorPlayer : FullScreenPlayer() {
         // ad-blocked Smart Stream-Sniffing Web Player so the user can watch or tap Play/Download directly!
         val currentEp = currentMeta as? ResultEpisode
         val provider = currentEp?.apiName?.let { getApiFromNameNull(it) }
-        val fallbackUrl = currentEp?.data?.takeIf {
+        val rawData = currentEp?.data.orEmpty()
+        val fallbackUrl = (
+            com.lagradost.cloudstream3.providers.CustomWebScraperHelper
+                .decodeMultiMirrorData(rawData)
+                ?.firstOrNull()?.first
+                ?: rawData
+            ).takeIf {
             it.startsWith("http://", true) || it.startsWith("https://", true)
         }
         if (provider is com.lagradost.cloudstream3.providers.CustomWebWebsiteProvider && fallbackUrl != null) {

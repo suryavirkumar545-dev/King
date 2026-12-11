@@ -111,6 +111,9 @@ class CustomWebWebsiteProvider(
     @Volatile
     private var wpRestSupported: Boolean? = null
 
+    @Volatile
+    private var effectiveCatalogUrl: String? = null
+
     private fun effectiveUserAgent(): String = customUserAgent.trim().ifBlank { USER_AGENT }
 
     private fun defaultHeaders(referer: String = "$originUrl/"): Map<String, String> = buildMap {
@@ -326,7 +329,8 @@ class CustomWebWebsiteProvider(
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val targetUrl = buildPaginatedUrl(request.data.ifBlank { entryUrl }, page)
+        val baseCatalog = effectiveCatalogUrl ?: request.data.ifBlank { entryUrl }
+        val targetUrl = buildPaginatedUrl(baseCatalog, page)
             ?: return newHomePageResponse(emptyList<HomePageList>(), hasNext = false)
 
         var doc = fetchDocument(targetUrl)
@@ -335,6 +339,32 @@ class CustomWebWebsiteProvider(
             extractHomepageSections(doc, pageBase, entryUrl, originUrl, name)
         } else {
             emptyList<ScrapedSection>() to emptyList()
+        }
+
+        // Splash / gateway page auto-follow (e.g. rareanimes.foo/ -> rareanimes.foo/home/)
+        if (page == 1 && cards.size < 4 && doc != null) {
+            val homeGatewayHref = doc.select("a[href]")
+                .firstNotNullOfOrNull { a ->
+                    val resolved = resolveUrl(a.attr("href"), pageBase) ?: return@firstNotNullOfOrNull null
+                    val path = runCatching { URI(resolved).path?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+                    if (resolved.startsWith(originUrl, true) &&
+                        (path == "/home" || path == "/home/" || path == "/main" || path == "/main/" || path == "/index")
+                    ) resolved else null
+                }
+            if (homeGatewayHref != null && !homeGatewayHref.trimEnd('/').equals(pageBase.trimEnd('/'), true)) {
+                val gwDoc = fetchDocument(homeGatewayHref, referer = pageBase)
+                if (gwDoc != null) {
+                    val gwBase = gwDoc.location().ifBlank { homeGatewayHref }
+                    val (gwSections, gwCards) = extractHomepageSections(gwDoc, gwBase, entryUrl, originUrl, name)
+                    if (gwCards.size > cards.size) {
+                        doc = gwDoc
+                        pageBase = gwBase
+                        namedSections = gwSections
+                        cards = gwCards
+                        effectiveCatalogUrl = gwBase
+                    }
+                }
+            }
         }
 
         // Fallback 1: WordPress REST API if HTML returned fewer than 4 items
@@ -596,7 +626,7 @@ class CustomWebWebsiteProvider(
             .distinctBy { it.url }
             .take(16)
 
-        val episodes = extractEpisodes(
+        var episodes = extractEpisodes(
             doc = doc,
             baseUrl = pageUrl,
             defaultPoster = poster,
@@ -613,6 +643,39 @@ class CustomWebWebsiteProvider(
                 },
                 fix = false
             )
+        }
+
+        // If a season post links out to an external episode-index archive (e.g. store.animetoonhindi.com/archives/13238),
+        // fetch that archive page so every episode appears directly inside the Series screen!
+        if (episodes.size < 2) {
+            val archiveUrl = CustomWebScraperHelper.findExternalEpisodeArchiveUrl(doc, pageUrl)
+            if (archiveUrl != null) {
+                val archiveDoc = fetchDocument(archiveUrl, referer = pageUrl)
+                if (archiveDoc != null) {
+                    val archiveBase = archiveDoc.location().ifBlank { archiveUrl }
+                    val archiveEpisodes = extractEpisodes(
+                        doc = archiveDoc,
+                        baseUrl = archiveBase,
+                        defaultPoster = poster,
+                        entryUrl = archiveBase,
+                        originUrl = originUrl
+                    ) { epUrl, epTitle, seasonNum, epNum, epPoster ->
+                        newEpisode(
+                            url = epUrl,
+                            initializer = {
+                                this.name = epTitle
+                                this.season = seasonNum
+                                this.episode = epNum
+                                this.posterUrl = epPoster
+                            },
+                            fix = false
+                        )
+                    }
+                    if (archiveEpisodes.size >= 2) {
+                        episodes = archiveEpisodes
+                    }
+                }
+            }
         }
 
         if (episodes.size >= 2) {

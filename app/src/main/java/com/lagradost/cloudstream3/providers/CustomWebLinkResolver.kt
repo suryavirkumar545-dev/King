@@ -292,6 +292,7 @@ internal class CustomWebLinkResolver(
 
     /**
      * Main entry point called by [CustomWebWebsiteProvider.loadLinks].
+     * Supports both single URLs and encoded multi-mirror episode lists (`cs_multi_v1::...`).
      */
     suspend fun resolveAllLinks(
         data: String,
@@ -304,30 +305,73 @@ internal class CustomWebLinkResolver(
         val discoveredEmbeds = Collections.synchronizedSet(LinkedHashSet<String>())
         var foundAny = false
 
-        // Stage 1: Direct URL / known hoster fast-path
+        // Multi-mirror episode payload (e.g. RareAnimes episode row with WatchNow + DLBeta + HubCloud + WatchMultQuality)
+        val multiMirrors = CustomWebScraperHelper.decodeMultiMirrorData(data)
+        if (multiMirrors != null) {
+            val deadlineMs = System.currentTimeMillis() + 18_000L
+            for ((mirrorUrl, mirrorLabel) in multiMirrors.take(8)) {
+                if (emittedUrls.size >= 8 || System.currentTimeMillis() > deadlineMs) break
+                if (resolveHosterOrDirect(mirrorUrl, "$originUrl/", mirrorLabel, emittedUrls, subtitleCallback, callback)) {
+                    foundAny = true
+                }
+            }
+            if (!foundAny) {
+                for ((mirrorUrl, mirrorLabel) in multiMirrors.take(3)) {
+                    if (System.currentTimeMillis() > deadlineMs) break
+                    if (crawlPageRecursive(
+                            url = mirrorUrl,
+                            referer = "$originUrl/",
+                            labelHint = mirrorLabel,
+                            depth = 0,
+                            maxDepth = 3,
+                            deadlineMs = deadlineMs,
+                            visitedPages = visitedPages,
+                            discoveredEmbeds = discoveredEmbeds,
+                            emittedUrls = emittedUrls,
+                            emittedSubs = emittedSubs,
+                            subtitleCallback = subtitleCallback,
+                            callback = callback
+                        )
+                    ) {
+                        foundAny = true
+                    }
+                }
+            }
+            if (!foundAny) {
+                val fallbackUrl = multiMirrors.first().first
+                if (sniffStreamsWithWebView(fallbackUrl, "$originUrl/", emittedUrls, emittedSubs, subtitleCallback, callback)) {
+                    foundAny = true
+                }
+            }
+            return foundAny
+        }
+
+        // Stage 1: Direct URL / multi-step ad-gate bypass / known hoster fast-path
         if (resolveHosterOrDirect(data, "$originUrl/", "", emittedUrls, subtitleCallback, callback)) {
             if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(data.lowercase(Locale.ROOT))) return true
             foundAny = true
         }
 
-        // Stage 2: Deep recursive crawl (time-boxed to 14s so WebView sniffer always runs promptly)
-        val crawlDeadlineMs = System.currentTimeMillis() + 14_000L
-        if (crawlPageRecursive(
-                url = data,
-                referer = "$originUrl/",
-                labelHint = "",
-                depth = 0,
-                maxDepth = 3,
-                deadlineMs = crawlDeadlineMs,
-                visitedPages = visitedPages,
-                discoveredEmbeds = discoveredEmbeds,
-                emittedUrls = emittedUrls,
-                emittedSubs = emittedSubs,
-                subtitleCallback = subtitleCallback,
-                callback = callback
-            )
-        ) {
-            foundAny = true
+        // Stage 2: Deep recursive crawl (time-boxed to 16s so WebView sniffer always runs promptly)
+        val crawlDeadlineMs = System.currentTimeMillis() + 16_000L
+        if (!foundAny || emittedUrls.size < 3) {
+            if (crawlPageRecursive(
+                    url = data,
+                    referer = "$originUrl/",
+                    labelHint = "",
+                    depth = 0,
+                    maxDepth = 3,
+                    deadlineMs = crawlDeadlineMs,
+                    visitedPages = visitedPages,
+                    discoveredEmbeds = discoveredEmbeds,
+                    emittedUrls = emittedUrls,
+                    emittedSubs = emittedSubs,
+                    subtitleCallback = subtitleCallback,
+                    callback = callback
+                )
+            ) {
+                foundAny = true
+            }
         }
 
         // Stage 3: Enhanced Headless WebView Stream Sniffer (handles SPA/AJAX/obfuscated JS players)
@@ -773,7 +817,21 @@ internal class CustomWebLinkResolver(
     ): Boolean {
         val lower = targetUrl.lowercase(Locale.ROOT)
 
-        // 1. Direct file host fast-paths (Pixeldrain, Dropbox)
+        // 0. Automatic 2/3-step ad-gate & shortener bypass (e.g. RareAnimes / animetoonhindi.com/zipper/)
+        if (CustomWebAdBypassHelper.isMultiStepAdGateUrl(targetUrl)) {
+            if (resolveMultiStepAdGate(targetUrl, refererUrl, labelHint, emittedUrls, subtitleCallback, callback)) {
+                return true
+            }
+        }
+
+        // 0b. JuicyCodes JWPlayer embeds (e.g. argon.razorshell.space/embed/...)
+        if (CustomWebAdBypassHelper.isJuicyCodesEmbedUrl(targetUrl) && lower.contains("razorshell")) {
+            if (resolveJuicyCodesEmbed(targetUrl, refererUrl, labelHint, emittedUrls, subtitleCallback, callback)) {
+                return true
+            }
+        }
+
+        // 1. Direct file host fast-paths (Pixeldrain any TLD, Dropbox)
         resolveDirectFileHostUrl(targetUrl)?.let { (directUrl, hostLabel) ->
             if (emitStream(directUrl, refererUrl, headersFor(refererUrl), buildLabel(hostLabel, labelHint, ""), emittedUrls, callback)) {
                 return true
@@ -835,6 +893,136 @@ internal class CustomWebLinkResolver(
             }
             emittedByExtractor
         }.getOrDefault(false)
+    }
+
+    /**
+     * Automatically bypasses 2/3-step ad verification pages (e.g. `animetoonhindi.com/zipper/` ->
+     * Step 1 -> Step 2 -> `streambeta` / `watchbeta` / `hubcloud` / `pixeldrain`) and extracts
+     * playable & downloadable video links directly without showing ad countdown pages.
+     */
+    private suspend fun resolveMultiStepAdGate(
+        gateUrl: String,
+        refererUrl: String,
+        labelHint: String,
+        emittedUrls: MutableSet<String>,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val bypassed = CustomWebAdBypassHelper.bypassAdSteps(
+            startUrl = gateUrl,
+            initialReferer = refererUrl,
+            userAgent = userAgent,
+            baseCookie = customCookie,
+            maxSteps = 6
+        ) ?: return false
+
+        var found = false
+        val finalUrl = bypassed.finalUrl
+        val finalLower = finalUrl.lowercase(Locale.ROOT)
+        val finalHtml = bypassed.finalHtml
+
+        // Case A: StreamBeta player page (`window.STREAMBETA_PLAYER_CONFIG`)
+        if (finalLower.contains("/streambeta") || finalHtml.contains("STREAMBETA_PLAYER_CONFIG")) {
+            val sb = CustomWebAdBypassHelper.parseStreamBetaPage(finalHtml, finalUrl, labelHint)
+            for (direct in sb.directSources) {
+                val hdrs = LinkedHashMap<String, String>(headersFor(direct.referer)).apply {
+                    putAll(direct.headers)
+                }
+                if (emitStream(direct.url, direct.referer, hdrs, direct.label, emittedUrls, callback)) {
+                    found = true
+                }
+            }
+            for (embedUrl in sb.embedUrls.take(2)) {
+                if (resolveJuicyCodesEmbed(embedUrl, finalUrl, labelHint, emittedUrls, subtitleCallback, callback)) {
+                    found = true
+                }
+            }
+            // If direct sources are still scarce, follow up to 2 backup download zipper links (e.g. Pixeldrain / HubCloud)
+            if (emittedUrls.size < 2 && sb.backupDownloadLinks.isNotEmpty()) {
+                for ((dlUrl, dlName) in sb.backupDownloadLinks.take(2)) {
+                    if (dlUrl == gateUrl) continue
+                    val dlBypass = CustomWebAdBypassHelper.bypassAdSteps(
+                        startUrl = dlUrl,
+                        initialReferer = finalUrl,
+                        userAgent = userAgent,
+                        baseCookie = bypassed.cookieHeader.ifBlank { customCookie },
+                        maxSteps = 5
+                    ) ?: continue
+                    val dlFinal = dlBypass.finalUrl
+                    if (dlFinal.contains("/watchbeta", true)) {
+                        for ((wbUrl, wbLbl) in CustomWebAdBypassHelper.extractWatchBetaLinks(dlBypass.finalHtml, dlFinal)) {
+                            resolveDirectFileHostUrl(wbUrl)?.let { (direct, hostLbl) ->
+                                if (emitStream(direct, dlFinal, headersFor(dlFinal), buildLabel(hostLbl, dlName, ""), emittedUrls, callback)) {
+                                    found = true
+                                }
+                            }
+                        }
+                    } else if (!CustomWebAdBypassHelper.isMultiStepAdGateUrl(dlFinal)) {
+                        if (resolveHosterOrDirect(dlFinal, dlBypass.refererUrl, buildLabel(dlName, labelHint, ""), emittedUrls, subtitleCallback, callback)) {
+                            found = true
+                        }
+                    }
+                }
+            }
+            if (found) return true
+        }
+
+        // Case B: WatchBeta download page (extracts Pixeldrain / HubCloud / Direct MP4-MKV)
+        if (finalLower.contains("/watchbeta")) {
+            val wbLinks = CustomWebAdBypassHelper.extractWatchBetaLinks(finalHtml, finalUrl)
+            for ((wbUrl, wbLbl) in wbLinks) {
+                val combinedLbl = buildLabel(wbLbl, labelHint, "")
+                val directPair = resolveDirectFileHostUrl(wbUrl)
+                if (directPair != null) {
+                    if (emitStream(directPair.first, finalUrl, headersFor(finalUrl), buildLabel(directPair.second, labelHint, ""), emittedUrls, callback)) {
+                        found = true
+                    }
+                } else if (!CustomWebAdBypassHelper.isMultiStepAdGateUrl(wbUrl)) {
+                    if (resolveHosterOrDirect(wbUrl, finalUrl, combinedLbl, emittedUrls, subtitleCallback, callback)) {
+                        found = true
+                    }
+                }
+            }
+            if (found) return true
+        }
+
+        // Case C: Bypassed directly onto a real hoster (HubCloud, GDFlix, Pixeldrain, GoFile, Razorshell, etc.)
+        if (finalUrl != gateUrl && !CustomWebAdBypassHelper.isMultiStepAdGateUrl(finalUrl)) {
+            if (resolveHosterOrDirect(finalUrl, bypassed.refererUrl, labelHint, emittedUrls, subtitleCallback, callback)) {
+                return true
+            }
+        }
+
+        return found
+    }
+
+    private suspend fun resolveJuicyCodesEmbed(
+        embedUrl: String,
+        refererUrl: String,
+        labelHint: String,
+        emittedUrls: MutableSet<String>,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        val result = CustomWebAdBypassHelper.decodeJuicyCodesEmbed(
+            embedUrl = embedUrl,
+            referer = refererUrl,
+            userAgent = userAgent
+        ) ?: return false
+
+        result.subtitleUrls.forEach { sub ->
+            subtitleCallback.invoke(newSubtitleFile("Subtitles", sub))
+        }
+
+        val label = buildLabel(result.label, labelHint, "")
+        return emitStream(
+            rawUrl = result.streamUrl,
+            refererUrl = result.referer,
+            headers = result.headers,
+            label = label,
+            emittedUrls = emittedUrls,
+            callback = callback
+        )
     }
 
     private suspend fun resolveHubCloudOrVCloud(
@@ -1264,7 +1452,8 @@ internal class CustomWebLinkResolver(
             "popads.net", "popcash.net", "adsterra", "propellerads", "exoclick",
             "juicyads", "clickadu", "onclickalgo", "hilltopads", "monetag", "adcash",
             "bet365", "1xbet", "trafficjunky", "histats.com", "mc.yandex.ru",
-            "highperformanceformat", "profitablegate", "waytogotech", "acscdn.com"
+            "highperformanceformat", "profitablegate", "waytogotech", "acscdn.com",
+            "llvpn.com", "alwingulla", "onmarshtompor", "tzegilo.com", "groleegni.net"
         )
     }
 }
