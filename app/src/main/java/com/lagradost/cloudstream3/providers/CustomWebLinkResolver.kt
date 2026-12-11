@@ -838,9 +838,15 @@ internal class CustomWebLinkResolver(
             }
         }
 
-        // 2. Direct stream extension
-        if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(lower)) {
-            if (emitStream(targetUrl, refererUrl, headersFor(refererUrl), buildLabel(siteName, labelHint, "Stream"), emittedUrls, callback)) {
+        // 2. Direct stream extension or direct video CDN (Cloudflare Workers / Google CDN / R2)
+        if (DIRECT_STREAM_EXT_REGEX.containsMatchIn(lower) ||
+            lower.contains(".workers.dev/") ||
+            lower.contains("googleusercontent.com") ||
+            lower.contains(".r2.dev/") ||
+            lower.contains("r2.cloudflarestorage.com") ||
+            lower.contains("videoplayback")
+        ) {
+            if (emitStream(targetUrl, refererUrl, headersFor(refererUrl), buildLabel(siteName, labelHint, "Direct"), emittedUrls, callback)) {
                 return true
             }
         }
@@ -937,9 +943,11 @@ internal class CustomWebLinkResolver(
                     found = true
                 }
             }
-            // If direct sources are still scarce, follow up to 2 backup download zipper links (e.g. Pixeldrain / HubCloud)
-            if (emittedUrls.size < 2 && sb.backupDownloadLinks.isNotEmpty()) {
-                for ((dlUrl, dlName) in sb.backupDownloadLinks.take(2)) {
+            // Follow up to 2 backup download zipper links (e.g. Direct High-Speed Node / Pixeldrain)
+            // so both Play and Download get reliable direct 1080p/720p sources!
+            if (emittedUrls.size < 4 && sb.backupDownloadLinks.isNotEmpty()) {
+                for ((dlUrl, dlName) in sb.backupDownloadLinks.take(3)) {
+                    if (emittedUrls.size >= 5) break
                     if (dlUrl == gateUrl) continue
                     val dlBypass = CustomWebAdBypassHelper.bypassAdSteps(
                         startUrl = dlUrl,
@@ -950,7 +958,7 @@ internal class CustomWebLinkResolver(
                     ) ?: continue
                     val dlFinal = dlBypass.finalUrl
                     if (dlFinal.contains("/watchbeta", true)) {
-                        for ((wbUrl, wbLbl) in CustomWebAdBypassHelper.extractWatchBetaLinks(dlBypass.finalHtml, dlFinal)) {
+                        for ((wbUrl, _) in CustomWebAdBypassHelper.extractWatchBetaLinks(dlBypass.finalHtml, dlFinal)) {
                             resolveDirectFileHostUrl(wbUrl)?.let { (direct, hostLbl) ->
                                 if (emitStream(direct, dlFinal, headersFor(dlFinal), buildLabel(hostLbl, dlName, ""), emittedUrls, callback)) {
                                     found = true

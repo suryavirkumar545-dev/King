@@ -208,6 +208,17 @@
 
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/copy_link_btt"
+            style="@style/BlackButton"
+            android:layout_width="wrap_content"
+            android:layout_gravity="center_vertical|end"
+            android:contentDescription="@string/player_copy_link"
+            android:text="@string/player_copy_link"
+            android:visibility="gone"
+            app:icon="@drawable/ic_baseline_content_copy_24"
+            tools:visibility="visible" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/apply_btt"
             style="@style/WhiteButton"
             android:layout_width="wrap_content"

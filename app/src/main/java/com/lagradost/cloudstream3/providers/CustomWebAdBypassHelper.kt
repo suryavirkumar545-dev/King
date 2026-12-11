@@ -106,6 +106,29 @@ internal object CustomWebAdBypassHelper {
             lower.contains("/embed/")
     }
 
+    /**
+     * Returns true for direct video CDN URLs (e.g. Cloudflare Workers / Google CDN / R2 / .mkv)
+     * or known cloud hosters (HubCloud / Pixeldrain / GDFlix) where we MUST NOT fetch the body
+     * inside the ad-step loop (avoiding downloading a 200MB+ video into RAM!).
+     */
+    fun isTerminalDirectOrHosterUrl(url: String): Boolean {
+        val lower = url.lowercase(Locale.ROOT)
+        return lower.contains(".workers.dev/") ||
+            lower.contains("googleusercontent.com") ||
+            lower.contains(".r2.dev/") ||
+            lower.contains("r2.cloudflarestorage.com") ||
+            lower.contains("pixeldra.in/") ||
+            lower.contains("pixeldrain.") ||
+            lower.contains("hubcloud") ||
+            lower.contains("gdflix") ||
+            lower.contains("driveseed") ||
+            lower.contains("driveleech") ||
+            lower.contains("gofile.io") ||
+            lower.contains("buzzheavier") ||
+            lower.contains("razorshell.") ||
+            CustomWebScraperHelper.DIRECT_STREAM_EXT_REGEX.containsMatchIn(lower)
+    }
+
     private fun unescapeJsUrl(raw: String): String {
         return raw.trim()
             .replace("\\u0026", "&")
@@ -170,6 +193,11 @@ internal object CustomWebAdBypassHelper {
 
         for (step in 1..maxSteps) {
             if (!visited.add(currentUrl)) break
+            // Never download a 200MB+ direct video/worker URL into HTML text!
+            if (step > 1 && isTerminalDirectOrHosterUrl(currentUrl)) {
+                lastHtml = ""
+                break
+            }
             val headers = LinkedHashMap<String, String>().apply {
                 put("User-Agent", userAgent.ifBlank { USER_AGENT })
                 put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -219,7 +247,7 @@ internal object CustomWebAdBypassHelper {
                 break
             }
 
-            // 1. Check JS `var nextHref = "/zipper/?url=...&ad_step=2"` (or final host URL)
+            // 1. Check JS `var nextHref = "/zipper/?url=...&ad_step=2"` (or final direct worker / host URL)
             val nextHrefRaw = NEXT_HREF_REGEX.find(html)?.groupValues?.getOrNull(1)
             if (!nextHrefRaw.isNullOrBlank()) {
                 val unescaped = unescapeJsUrl(nextHrefRaw)
@@ -228,6 +256,10 @@ internal object CustomWebAdBypassHelper {
                     currentReferer = finalStepUrl
                     currentUrl = nextUrl
                     hops++
+                    if (isTerminalDirectOrHosterUrl(nextUrl)) {
+                        lastHtml = ""
+                        break
+                    }
                     continue
                 }
             }

@@ -127,7 +127,7 @@ internal object CustomWebScraperHelper {
         "vimeo.com", "archive.org", "odysee.com", "rumble.com", "bitchute.com", "streamable.com",
         "dropbox.com", "drive.google.com", "mdrive", "hblinks", "fxlinks", "ozolinks", "moviesleech",
         "vplink", "droplink", "extralinks", "linkmake", "gamerxyt", "carnewz", "cryptoinsights",
-        "animetoonhindi", "razorshell", "streambeta", "watchbeta", "/zipper/"
+        "animetoonhindi", "razorshell", "streambeta", "watchbeta", "/zipper/", "pixeldra.in"
     )
 
     private val WATCH_DOWNLOAD_KEYWORDS = listOf(
@@ -178,6 +178,7 @@ internal object CustomWebScraperHelper {
             "/dmca", "/faq", "/help", "/support", "/policy", "/copyright",
             "/wp-login", "/wp-admin", "/feed", "/rss", "/sitemap", "/cart", "/checkout",
             "/disclaimer", "/request", "/how-to-download", "/join-", "/author/",
+            "/?s=", "&s=", "/search?", "/?q=", "/?page_id=", "/cookie-policy",
             "facebook.com", "twitter.com", "x.com/", "instagram.com", "t.me/",
             "telegram.me", "discord.gg", "whatsapp.com", "mailto:", "pinterest.com",
             "youtube.com/channel", "youtube.com/@"
@@ -635,6 +636,70 @@ internal object CustomWebScraperHelper {
             if (raEpisodes.size >= 2) return raEpisodes.take(300)
         }
 
+        // 0b. Plain paragraph/heading Episode rows (e.g. `<p>Episode 01 – The Lawless City</p><p>Hindi Sub – [WatchMultQuality] [HubCloud] [WatchNow] [DLBeta]</p>`)
+        val contentArea = doc.selectFirst(".entry-content, .post-content, article, main") ?: doc.body()
+        if (contentArea != null) {
+            val headingEpRegex = Regex("""^(?:episode|ep\.?)\s*0*(\d{1,3})\b""", RegexOption.IGNORE_CASE)
+            val pageTitleSeason = seasonNumRegex.find(doc.title())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+            val plainEpisodes = ArrayList<Episode>()
+            val headerBlocks = contentArea.select("p, h2, h3, h4, h5, div").filter { el ->
+                val own = cleanTitle(el.text())
+                own.length in 6..140 &&
+                    headingEpRegex.containsMatchIn(own) &&
+                    el.select("p, h2, h3, h4, h5").size <= 1
+            }
+            if (headerBlocks.size >= 2) {
+                val usedEpNums = HashSet<String>()
+                for (block in headerBlocks) {
+                    val rawHeader = cleanTitle(block.text())
+                    val epNum = headingEpRegex.find(rawHeader)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
+                    val mirrorPairs = LinkedHashSet<Pair<String, String>>()
+
+                    fun collectRowMirrors(row: Element) {
+                        val rowText = row.text()
+                        val langPrefix = Regex("""\b(Hindi\s*FanDub|Hindi\s*Sub|Hindi|Tamil|Telugu|Bengali|Malayalam|English|Japanese|Multi\s*Audio)\b""", RegexOption.IGNORE_CASE)
+                            .find(rowText)?.value?.trim().orEmpty()
+                        for (a in row.select("a[href]")) {
+                            val href = resolveUrl(a.attr("href"), baseUrl) ?: continue
+                            if (href == baseUrl) continue
+                            val btnName = cleanTitle(a.text()).ifBlank { "Server" }
+                            if (btnName.equals("Mega", true) && mirrorPairs.isNotEmpty()) continue
+                            val lowerHref = href.lowercase(Locale.ROOT)
+                            if (isKnownHosterUrl(href) || lowerHref.contains("zipper") ||
+                                lowerHref.contains("animetoonhindi") || btnName.contains("watch", true) ||
+                                btnName.contains("hubcloud", true) || btnName.contains("dlbeta", true) ||
+                                btnName.contains("download", true)
+                            ) {
+                                val fullLabel = if (langPrefix.isNotBlank()) "$langPrefix • $btnName" else btnName
+                                mirrorPairs.add(href to fullLabel)
+                            }
+                        }
+                    }
+
+                    // Collect links in the heading element itself (if inline) + following sibling rows until <hr> or next Episode heading
+                    collectRowMirrors(block)
+                    var sib = block.nextElementSibling()
+                    var steps = 0
+                    while (sib != null && steps < 5) {
+                        val tag = sib.tagName().lowercase(Locale.ROOT)
+                        if (tag == "hr") break
+                        val sibText = cleanTitle(sib.text())
+                        if (headingEpRegex.containsMatchIn(sibText)) break
+                        collectRowMirrors(sib)
+                        sib = sib.nextElementSibling()
+                        steps++
+                    }
+
+                    if (mirrorPairs.isNotEmpty() && usedEpNums.add("$pageTitleSeason:$epNum:$rawHeader")) {
+                        val ordered = prioritizeMirrorPairs(mirrorPairs.toList())
+                        val encodedData = if (ordered.size == 1) ordered.first().first else encodeMultiMirrorData(ordered)
+                        plainEpisodes.add(newEpisodeFactory(encodedData, rawHeader, pageTitleSeason, epNum, defaultPoster))
+                    }
+                }
+                if (plainEpisodes.size >= 2) return plainEpisodes.take(300)
+            }
+        }
+
         // 1. DooPlay / ToroPlay structured season containers (.se-c, .season-block)
         val seasonBlocks = doc.select(".se-c, .season-block, .seasons .season, .tvseason")
         if (seasonBlocks.isNotEmpty()) {
@@ -818,6 +883,14 @@ internal object CustomWebScraperHelper {
      * so they work for both ExoPlayer playback AND direct download without extra hops.
      */
     fun resolveDirectFileHostUrl(url: String): Pair<String, String>? {
+        val pixeldrainShortMatch = Regex(
+            """https?://(?:www\.)?pixeldra\.in/u/([A-Za-z0-9_-]+)""",
+            RegexOption.IGNORE_CASE
+        ).find(url)
+        if (pixeldrainShortMatch != null) {
+            val id = pixeldrainShortMatch.groupValues[1]
+            return "https://pixeldrain.com/api/file/$id?download" to "Pixeldrain Direct"
+        }
         val pixeldrainMatch = Regex(
             """https?://(?:www\.)?(pixeldrain\.(?:com|net|dev|xyz|io))/u/([A-Za-z0-9_-]+)""",
             RegexOption.IGNORE_CASE

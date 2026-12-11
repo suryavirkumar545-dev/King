@@ -258,6 +258,10 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         throw NotImplementedError()
     }
 
+    open fun canCopyStreamLink(): Boolean = false
+
+    open fun copyCurrentStreamLink() {}
+
     open fun showTracksDialogue() {
         throw NotImplementedError()
     }
@@ -808,6 +812,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
             playerLock.isGone = !isShowing
             playerGoBackHolder.isGone = isGone
             playerSourcesBtt.isGone = isGone
+            playerCopyLinkBtt.isGone = isGone || !canCopyStreamLink()
             shadowOverlay.isGone = isGone
             playerSkipEpisode.isClickable = !isGone
         }
@@ -1299,6 +1304,12 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
             playerSourcesBtt.setOnClickListener {
                 showMirrorsDialogue()
+            }
+
+            playerCopyLinkBtt.isVisible = canCopyStreamLink()
+            playerCopyLinkBtt.setOnClickListener {
+                autoHide()
+                copyCurrentStreamLink()
             }
 
             playerTracksBtt.setOnClickListener {

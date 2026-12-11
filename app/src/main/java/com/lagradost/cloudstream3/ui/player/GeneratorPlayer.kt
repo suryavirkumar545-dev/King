@@ -4,6 +4,8 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -147,11 +149,13 @@ class GeneratorPlayer : FullScreenPlayer() {
         const val CHANNEL_ID = 7340
         const val STOP_ACTION = "stopcs3"
 
+        private const val ARG_ALLOW_COPY_LINK = "allow_copy_link"
         private val generators = ConcurrentHashMap<String, VideoGenerator<*>>()
         fun newInstance(
             generator: VideoGenerator<*>,
             index: Int,
-            syncData: HashMap<String, String>? = null
+            syncData: HashMap<String, String>? = null,
+            allowCopyLink: Boolean = false
         ): Bundle {
             Log.i(TAG, "newInstance = $syncData")
             val uuid = UUID.randomUUID().toString()
@@ -159,6 +163,7 @@ class GeneratorPlayer : FullScreenPlayer() {
             return Bundle().apply {
                 putString("uuid", uuid)
                 putInt("index", index)
+                putBoolean(ARG_ALLOW_COPY_LINK, allowCopyLink)
                 if (syncData != null) putSerializable("syncData", syncData)
             }
         }
@@ -169,6 +174,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
 
+    private var allowCopyLink = false
     private var limitTitle = 0
     private var showTitle = false
     private var showName = false
@@ -1011,6 +1017,39 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
 
+    override fun canCopyStreamLink(): Boolean = allowCopyLink
+
+    private fun copyStreamUrlToClipboard(url: String?) {
+        if (!allowCopyLink) return
+        val cleanUrl = url?.trim().orEmpty()
+        if (cleanUrl.isBlank()) {
+            showToast(R.string.player_copy_link_unavailable, Toast.LENGTH_SHORT)
+            return
+        }
+        val ctx = context ?: return
+        try {
+            val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(
+                    ClipData.newPlainText(ctx.getString(R.string.video_source), cleanUrl)
+                )
+                showToast(R.string.player_copy_link_copied, Toast.LENGTH_SHORT)
+            } else {
+                showToast(R.string.clipboard_unknown_error, Toast.LENGTH_SHORT)
+            }
+        } catch (t: Throwable) {
+            logError(t)
+            showToast(R.string.clipboard_unknown_error, Toast.LENGTH_SHORT)
+        }
+    }
+
+    override fun copyCurrentStreamLink() {
+        val activeUrl = currentSelectedLink?.first?.url
+            ?: currentSelectedLink?.second?.uri?.toString()
+            ?: viewModel.state.links.firstOrNull()?.let { it.first?.url ?: it.second?.uri?.toString() }
+        copyStreamUrlToClipboard(activeUrl)
+    }
+
     override fun showMirrorsDialogue() {
         try {
             currentSelectedSubtitles = player.getCurrentPreferredSubtitle()
@@ -1153,12 +1192,10 @@ class GeneratorPlayer : FullScreenPlayer() {
                         }
 
                         providerList.setOnItemLongClickListener { _, _, position, _ ->
-                            sortedLinks.getOrNull(position)?.link?.first?.url?.let {
-                                clipboardHelper(
-                                    txt(R.string.video_source),
-                                    it
-                                )
-                            }
+                            if (!allowCopyLink) return@setOnItemLongClickListener false
+                            val picked = filteredLinks.getOrNull(position)?.link
+                            val url = picked?.first?.url ?: picked?.second?.uri?.toString()
+                            copyStreamUrlToClipboard(url)
                             true
                         }
 
@@ -1292,6 +1329,15 @@ class GeneratorPlayer : FullScreenPlayer() {
                         subtitleOptionIndex = which
                         subtitleOptionList.setItemChecked(which, true)
                     }
+                }
+
+                binding.copyLinkBtt.isVisible = allowCopyLink
+                binding.copyLinkBtt.setOnClickListener {
+                    val selected = filteredLinks.getOrNull(sourceIndex)?.link ?: currentSelectedLink
+                    val url = selected?.first?.url
+                        ?: selected?.second?.uri?.toString()
+                        ?: viewModel.state.links.firstOrNull()?.let { it.first?.url ?: it.second?.uri?.toString() }
+                    copyStreamUrlToClipboard(url)
                 }
 
                 binding.cancelBtt.setOnClickListener {
@@ -2265,6 +2311,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("index", viewModel.episodeIndex)
+        outState.putBoolean(ARG_ALLOW_COPY_LINK, allowCopyLink)
         super.onSaveInstanceState(outState)
     }
 
@@ -2274,6 +2321,9 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         val uuid = savedInstanceState?.getString("uuid") ?: arguments?.getString("uuid")
         val index = savedInstanceState?.getInt("index") ?: arguments?.getInt("index")
+        allowCopyLink = savedInstanceState?.getBoolean(ARG_ALLOW_COPY_LINK, false)
+            ?: arguments?.getBoolean(ARG_ALLOW_COPY_LINK, false)
+            ?: false
         val generator = generators[uuid]
 
         unwrapBundle(savedInstanceState)

@@ -155,6 +155,17 @@
         android:orientation="horizontal">
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/copy_link_btt"
+            style="@style/BlackButton"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:contentDescription="@string/player_copy_link"
+            android:text="@string/player_copy_link"
+            android:visibility="gone"
+            app:icon="@drawable/ic_baseline_content_copy_24"
+            tools:visibility="visible" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/apply_btt"
             android:layout_width="0dp"
             android:layout_weight="1"

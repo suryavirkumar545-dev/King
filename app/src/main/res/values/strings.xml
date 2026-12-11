@@ -1038,4 +1038,9 @@
     <string name="home_mood_no_sources">No active sources available yet</string>
     <string name="home_hero_featured_badge">FEATURED • %s</string>
     <string name="home_hero_watch_now">Watch Now</string>
+
+    <!-- Play Mirror Copy Streaming Link -->
+    <string name="player_copy_link">Copy Link</string>
+    <string name="player_copy_link_copied">Streaming link copied</string>
+    <string name="player_copy_link_unavailable">No streaming link available to copy</string>
 </resources>
