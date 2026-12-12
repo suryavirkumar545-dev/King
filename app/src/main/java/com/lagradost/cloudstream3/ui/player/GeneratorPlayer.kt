@@ -191,6 +191,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private var isPlayerActive: AtomicBoolean = AtomicBoolean(false)
     private var isNextEpisode: Boolean = false // this is used to reset the watch time
+    private var hasAutoRefreshedExpiredLinks: Boolean = false
+    private var lastAutoRefreshPosMs: Long = 0L
 
     private var preferredAutoSelectSubtitles: String? = null // null means do nothing, "" means none
     private val allMeta: List<ResultEpisode>?
@@ -451,13 +453,15 @@ class GeneratorPlayer : FullScreenPlayer() {
             return
         }
 
-        // setup the notification when starting the player
-        if (player is ExoPlayer) {
+        // setup the notification when starting the player (skip on Android TV to save RAM & avoid OS notification crashes)
+        if (player is ExoPlayer && !isLayout(TV)) {
             val ctx = context ?: return
-            getMediaNotification(ctx).apply {
-                setPlayer(player)
-                mMediaSession?.platformToken?.let {
-                    setMediaSessionToken(it)
+            safe {
+                getMediaNotification(ctx).apply {
+                    setPlayer(player)
+                    mMediaSession?.platformToken?.let {
+                        setMediaSessionToken(it)
+                    }
                 }
             }
         }
@@ -1626,8 +1630,31 @@ class GeneratorPlayer : FullScreenPlayer() {
                     "isPlaying=${player.getIsPlaying()}", exception
         )
 
+        val savedPos = player.getPosition() ?: 0L
+        val savedDur = player.getDuration() ?: 0L
+        if (savedPos > 0L && savedDur > 0L) {
+            DataStoreHelper.setViewPosAndResume(
+                viewModel.state.generatorState?.id,
+                savedPos,
+                savedDur,
+                currentMeta,
+                nextMeta
+            )
+        }
+
         if (!hasNextMirror()) {
             viewModel.forceClearCache = true
+            // If playback was already well underway (>15s), the direct streaming token/URL likely expired
+            // mid-episode (common after 5-15 min on anime hosts). Automatically re-fetch fresh links and resume
+            // instead of kicking the user back to Home.
+            if (savedPos > 15_000L && !hasAutoRefreshedExpiredLinks && viewModel.generator != null) {
+                hasAutoRefreshedExpiredLinks = true
+                lastAutoRefreshPosMs = savedPos
+                Log.w(TAG, "Mid-episode link failed at ${savedPos}ms with no mirrors left; refreshing links automatically")
+                showToast(R.string.player_reconnecting_stream, Toast.LENGTH_SHORT)
+                viewModel.loadLinks()
+                return
+            }
         }
         super.playerError(exception)
     }
@@ -1760,6 +1787,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun nextEpisode() {
         if (viewModel.hasNextEpisode() == true) {
             isNextEpisode = true
+            hasAutoRefreshedExpiredLinks = false
+            lastAutoRefreshPosMs = 0L
             releasePlayer()
             viewModel.loadLinksNext()
         }
@@ -1768,6 +1797,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun prevEpisode() {
         if (viewModel.hasPrevEpisode() == true) {
             isNextEpisode = true
+            hasAutoRefreshedExpiredLinks = false
+            lastAutoRefreshPosMs = 0L
             releasePlayer()
             viewModel.loadLinksPrev()
         }
@@ -1825,6 +1856,10 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         val percentage = position * 100L / duration
+
+        if (hasAutoRefreshedExpiredLinks && position > lastAutoRefreshPosMs + 120_000L) {
+            hasAutoRefreshedExpiredLinks = false
+        }
 
         DataStoreHelper.setViewPosAndResume(
             viewModel.state.generatorState?.id,

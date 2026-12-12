@@ -17,6 +17,7 @@ import androidx.annotation.MainThread
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.core.net.toUri
+import androidx.media3.common.C
 import androidx.media3.common.C.TIME_UNSET
 import androidx.media3.common.C.TRACK_TYPE_AUDIO
 import androidx.media3.common.C.TRACK_TYPE_TEXT
@@ -91,6 +92,7 @@ import com.lagradost.cloudstream3.ui.player.live.LiveHelper
 import com.lagradost.cloudstream3.ui.player.live.PREFERRED_LIVE_OFFSET
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
+import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.ui.subtitles.SaveCaptionStyle
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment.Companion.applyStyle
@@ -169,6 +171,14 @@ class CS3IPlayer : IPlayer {
 
     private var currentWindow: Int = 0
     private var playbackPosition: Long = 0
+
+    private val recoveryHandler = Handler(Looper.getMainLooper())
+    private var recoveryAttempts = 0
+    private var bypassCronetForCurrentLink = false
+    private var lastAppContext: Context? = null
+    private val resetRecoveryRunnable = Runnable {
+        recoveryAttempts = 0
+    }
 
     private val subtitleHelper = PlayerSubtitleHelper()
 
@@ -295,6 +305,10 @@ class CS3IPlayer : IPlayer {
 
         // we want autoplay because of TV and UX
         isPlaying = autoPlay ?: isPlaying
+
+        // Reset per-link recovery state when loading a new link/episode
+        recoveryAttempts = 0
+        bypassCronetForCurrentLink = false
 
         // release the current exoplayer and cache
         releasePlayer()
@@ -592,6 +606,7 @@ class CS3IPlayer : IPlayer {
 
     private fun releasePlayer(saveTime: Boolean = true) {
         Log.i(TAG, "releasePlayer")
+        recoveryHandler.removeCallbacksAndMessages(null)
         eventLooperIndex += 1
         if (saveTime)
             updatedTime()
@@ -660,7 +675,13 @@ class CS3IPlayer : IPlayer {
     }
 
     companion object {
-        private const val CRONET_TIMEOUT_MS = 15_000
+        private const val CRONET_TIMEOUT_MS = 30_000
+        private const val MAX_MID_PLAYBACK_RECOVERIES = 4
+        private const val TV_TARGET_BUFFER_BYTES = 24 * 1024 * 1024
+        private const val TV_BACK_BUFFER_MS = 10_000
+        private const val TV_MIN_BUFFER_MS = 15_000
+        private const val TV_MAX_BUFFER_MS = 30_000
+        private val cronetExecutor by lazy { Executors.newCachedThreadPool() }
 
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
@@ -763,25 +784,29 @@ class CS3IPlayer : IPlayer {
 
             // https://gist.github.com/ShivamKumarJha/3c8398b47053ae05112d2a8f8b5de531
             return try {
-                val cacheDirectory = File(context.cacheDir, "CronetEngine")
-                cacheDirectory.deleteRecursively()
-                if (!cacheDirectory.exists()) {
-                    cacheDirectory.mkdirs()
-                }
-                CronetEngine.Builder(context)
+                val builder = CronetEngine.Builder(context)
                     .enableBrotli(true)
                     .enableHttp2(true)
-                    .enableQuic(true)
-                    .setStoragePath(cacheDirectory.absolutePath)
+                    // QUIC UDP streams frequently drop after 5-15 min on Android TV routers/NATs
+                    .enableQuic(!isLayout(TV))
                     .setLibraryLoader(null)
-                    .enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
-                    .build().also { buildEngine ->
-                        Log.d(
-                            TAG,
-                            "Created CronetEngine with cache at ${cacheDirectory.absolutePath}"
-                        )
-                        cronetEngine = buildEngine
+
+                if (diskCacheSize > 0L) {
+                    val cacheDirectory = File(context.cacheDir, "CronetEngine")
+                    cacheDirectory.deleteRecursively()
+                    if (!cacheDirectory.exists()) {
+                        cacheDirectory.mkdirs()
                     }
+                    builder.setStoragePath(cacheDirectory.absolutePath)
+                    builder.enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISK, diskCacheSize)
+                } else {
+                    builder.enableHttpCache(CronetEngine.Builder.HTTP_CACHE_DISABLED, 0L)
+                }
+
+                builder.build().also { buildEngine ->
+                    Log.d(TAG, "Created CronetEngine (diskCacheSize=$diskCacheSize)")
+                    cronetEngine = buildEngine
+                }
             } catch (t: Throwable) {
                 logError(t)
                 // Something went wrong, so we use the backup okhttp
@@ -800,11 +825,11 @@ class CS3IPlayer : IPlayer {
 
             val source = if (interceptor == null) {
                 if (engine == null) {
-                    Log.d(TAG, "Using DefaultHttpDataSource for $link")
+                    Log.d(TAG, "Using OkHttpDataSource for $link")
                     OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetExecutor)
                         .setUserAgent(userAgent)
                         .setConnectionTimeoutMs(CRONET_TIMEOUT_MS)
                         .setReadTimeoutMs(CRONET_TIMEOUT_MS)
@@ -1085,6 +1110,7 @@ class CS3IPlayer : IPlayer {
     ): ExoPlayer {
         val exoPlayerBuilder =
             ExoPlayer.Builder(context)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setMediaSourceFactory(
                     DefaultMediaSourceFactory(context).setLiveTargetOffsetMs(
                         PREFERRED_LIVE_OFFSET
@@ -1122,8 +1148,8 @@ class CS3IPlayer : IPlayer {
                             )
                         }
                     } else {
-                        // no nextlib = EXTENSION_RENDERER_MODE_OFF
-                        DefaultRenderersFactory(context)
+                        // no nextlib = EXTENSION_RENDERER_MODE_OFF, but keep decoder fallback enabled for TV stability
+                        DefaultRenderersFactory(context).setEnableDecoderFallback(true)
                     }
 
                     val style = CustomDecoder.style
@@ -1226,28 +1252,31 @@ class CS3IPlayer : IPlayer {
                 // Allows any seeking to be +- 0.3s to allow for faster seeking
                 .setSeekParameters(SeekParameters(toleranceBeforeUs, toleranceAfterUs))
                 .setLoadControl(
-                    DefaultLoadControl.Builder()
-                        .setTargetBufferBytes(
-                            if (cacheSize <= 0) {
-                                DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
-                            } else {
-                                if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
-                            }
-                        )
-                        .setBackBuffer(
-                            30000,
-                            true
-                        )
-                        .setBufferDurationsMs(
-                            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                            if (videoBufferMs <= 0) {
-                                DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
-                            } else {
-                                videoBufferMs.toInt()
-                            },
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
-                        ).build()
+                    run {
+                        val isTv = isLayout(TV)
+                        val targetBytes = when {
+                            cacheSize > 0 -> if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
+                            isTv -> TV_TARGET_BUFFER_BYTES
+                            else -> DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
+                        }
+                        val minBufMs = if (isTv && videoBufferMs <= 0) TV_MIN_BUFFER_MS else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
+                        val maxBufMs = when {
+                            videoBufferMs > 0 -> maxOf(videoBufferMs.toInt(), minBufMs)
+                            isTv -> TV_MAX_BUFFER_MS
+                            else -> DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
+                        }
+                        val backBufMs = if (isTv) TV_BACK_BUFFER_MS else 30_000
+                        DefaultLoadControl.Builder()
+                            .setTargetBufferBytes(targetBytes)
+                            .setPrioritizeTimeOverSizeThresholds(!isTv || cacheSize > 0)
+                            .setBackBuffer(backBufMs, true)
+                            .setBufferDurationsMs(
+                                minBufMs,
+                                maxBufMs,
+                                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                                DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                            ).build()
+                    }
                 )
 
         // Because "Java rules" the media3 team hates to do open classes so we have to copy paste the entire thing to add a custom extractor
@@ -1255,18 +1284,26 @@ class CS3IPlayer : IPlayer {
         val extractorFactor = UpdatedDefaultExtractorsFactory()
             .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
 
-        // Create an online connection with cache for all online sources
-        val dataSourceFactory = if (onlineSource == null) {
+        // Only wrap online streams with SimpleCache when disk cache is actually enabled (> 0).
+        // Wrapping with a 0-byte SimpleCache thrashes flash storage and causes CacheDataSinkException on Android TV.
+        val dataSourceFactory: DataSource.Factory? = if (onlineSource == null) {
             null
+        } else if (simpleCacheSize <= 0L) {
+            onlineSource
         } else {
             if (simpleCache == null)
                 simpleCache = getCache(context, simpleCacheSize)
 
-            val cacheFactory = CacheDataSource.Factory().apply {
-                simpleCache?.let { setCache(it) }
-                setUpstreamDataSourceFactory(onlineSource)
+            val cache = simpleCache
+            if (cache != null) {
+                CacheDataSource.Factory().apply {
+                    setCache(cache)
+                    setUpstreamDataSourceFactory(onlineSource)
+                    setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                }
+            } else {
+                onlineSource
             }
-            cacheFactory
         }
 
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
@@ -1386,6 +1423,7 @@ class CS3IPlayer : IPlayer {
         onlineSource: HttpDataSource.Factory? = null,
     ) {
         Log.i(TAG, "loadExo")
+        lastAppContext = context.applicationContext
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
         val maxVideoHeight = settingsManager.getInt(
             context.getString(if (context.isUsingMobileData()) R.string.quality_pref_mobile_data_key else R.string.quality_pref_key),
@@ -1540,37 +1578,90 @@ class CS3IPlayer : IPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // If the Network fails then ignore the exception if the duration is set.
-                    // This is to switch mirrors automatically if the stream has not been fetched, but
-                    // allow playing the buffer without internet as then the duration is fetched.
-                    when {
-                        error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                                && exoPlayer?.duration != TIME_UNSET -> {
-                            exoPlayer?.prepare()
-                        }
+                    val activeExo = exoPlayer
+                    val currentPos = activeExo?.currentPosition ?: 0L
+                    val hasStartedPlayback =
+                        (activeExo?.duration != null && activeExo.duration != TIME_UNSET) ||
+                            currentPos > 0L ||
+                            playbackPosition > 0L
 
+                    val isRecoverableMidStreamError = when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                        PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+                        PlaybackException.ERROR_CODE_TIMEOUT,
+                        PlaybackException.ERROR_CODE_REMOTE_ERROR,
+                        PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> true
+                        else -> false
+                    }
+
+                    when {
                         error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> {
                             // Re-initialize player at the current live window default position.
-                            exoPlayer?.seekToDefaultPosition()
-                            exoPlayer?.prepare()
+                            activeExo?.seekToDefaultPosition()
+                            activeExo?.prepare()
                         }
 
                         // PlaylistStuckException usually happens when the player position is ahead of the live window.
                         // Seek to the default location in that case
                         error.cause is HlsPlaylistTracker.PlaylistStuckException -> {
-                            val position = exoPlayer?.currentPosition ?: exoPlayer?.duration ?: 0
+                            val position = activeExo?.currentPosition ?: activeExo?.duration ?: 0
 
                             // Seek to live head
-                            val aheadOfLive = LiveHelper.getLiveManager(exoPlayer)?.getTimeAheadOfLive(position) ?: 0
+                            val aheadOfLive = LiveHelper.getLiveManager(activeExo)?.getTimeAheadOfLive(position) ?: 0
 
                             if (aheadOfLive > 100) {
-                                exoPlayer?.seekTo(position - aheadOfLive)
+                                activeExo?.seekTo(position - aheadOfLive)
                             } else {
-                                exoPlayer?.seekToDefaultPosition()
+                                activeExo?.seekToDefaultPosition()
                             }
-                            exoPlayer?.prepare()
+                            activeExo?.prepare()
                         }
 
+                        hasStartedPlayback && isRecoverableMidStreamError && recoveryAttempts < MAX_MID_PLAYBACK_RECOVERIES -> {
+                            val attempt = ++recoveryAttempts
+                            val resumePos = maxOf(currentPos, playbackPosition)
+                            playbackPosition = resumePos
+                            isPlaying = true
+                            val delayMs = when (attempt) {
+                                1 -> 1200L
+                                2 -> 2500L
+                                3 -> 2000L
+                                else -> 3500L
+                            }
+                            Log.w(
+                                TAG,
+                                "Mid-playback error (${error.errorCodeName}) at ${resumePos}ms; auto-recovering attempt $attempt/$MAX_MID_PLAYBACK_RECOVERIES in ${delayMs}ms"
+                            )
+                            event(StatusEvent(CSPlayerLoading.IsPlaying, CSPlayerLoading.IsBuffering))
+                            recoveryHandler.removeCallbacks(resetRecoveryRunnable)
+                            recoveryHandler.postDelayed({
+                                val exoNow = exoPlayer ?: return@postDelayed
+                                if (attempt <= 2) {
+                                    safe {
+                                        exoNow.seekTo(currentWindow, resumePos)
+                                        exoNow.prepare()
+                                        exoNow.playWhenReady = true
+                                    }
+                                } else {
+                                    // Fresh OkHttp connection + fresh MediaCodec decoder (bypasses Cronet stalls)
+                                    bypassCronetForCurrentLink = true
+                                    val ctx = lastAppContext
+                                    if (ctx != null) {
+                                        reloadPlayer(ctx)
+                                    } else {
+                                        safe {
+                                            exoNow.seekTo(currentWindow, resumePos)
+                                            exoNow.prepare()
+                                            exoNow.playWhenReady = true
+                                        }
+                                    }
+                                }
+                            }, delayMs)
+                        }
 
                         else -> {
                             event(ErrorEvent(error))
@@ -1589,6 +1680,10 @@ class CS3IPlayer : IPlayer {
                     if (isPlaying) {
                         event(RequestAudioFocusEvent())
                         onRenderFirst()
+                        if (recoveryAttempts > 0) {
+                            recoveryHandler.removeCallbacks(resetRecoveryRunnable)
+                            recoveryHandler.postDelayed(resetRecoveryRunnable, 15_000L)
+                        }
                     }
                 }
 
@@ -1945,7 +2040,7 @@ class CS3IPlayer : IPlayer {
             val onlineSourceFactory =
                 createVideoSource(
                     link = link,
-                    engine = tryCreateEngine(context, simpleCacheSize),
+                    engine = if (bypassCronetForCurrentLink) null else tryCreateEngine(context, simpleCacheSize),
                     interceptor = interceptor
                 )
 

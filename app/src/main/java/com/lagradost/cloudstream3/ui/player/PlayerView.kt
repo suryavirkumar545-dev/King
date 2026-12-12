@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ActivityInfo
@@ -460,6 +461,11 @@ class PlayerView @JvmOverloads constructor(
 
     fun onResume(ctx: Context) {
         player.onResume(ctx)
+        keepScreenOn(
+            currentPlayerStatus == CSPlayerLoading.IsPlaying ||
+                currentPlayerStatus == CSPlayerLoading.IsBuffering ||
+                player.getIsPlaying()
+        )
     }
 
     /** Releases all player resources. */
@@ -536,8 +542,19 @@ class PlayerView @JvmOverloads constructor(
 
     /** Player UI helpers */
 
+    private fun Context?.findActivity(): Activity? {
+        var current = this
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
+    }
+
     private fun keepScreenOn(on: Boolean) {
-        val window = (context as? Activity)?.window ?: return
+        this.keepScreenOn = on
+        exoPlayerView?.keepScreenOn = on
+        val window = context.findActivity()?.window ?: return
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
@@ -632,7 +649,7 @@ class PlayerView @JvmOverloads constructor(
                     context.getString(R.string.no_links_found_toast) + "\n" + message,
                     Toast.LENGTH_LONG
                 )
-                (context as? FragmentActivity)?.popCurrentPage()
+                (context.findActivity() as? FragmentActivity)?.popCurrentPage()
             }
         }
 

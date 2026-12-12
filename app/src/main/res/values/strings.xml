@@ -1043,4 +1043,5 @@
     <string name="player_copy_link">Copy Link</string>
     <string name="player_copy_link_copied">Streaming link copied</string>
     <string name="player_copy_link_unavailable">No streaming link available to copy</string>
+    <string name="player_reconnecting_stream">Reconnecting stream…</string>
 </resources>
