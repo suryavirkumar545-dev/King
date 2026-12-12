@@ -28,9 +28,11 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.OptIn
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.isVisible
+import androidx.media3.common.util.UnstableApi
 import com.google.android.material.button.MaterialButton
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
@@ -280,6 +282,7 @@ class PlayerProToolsHelper(
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun applyMirrorToSurface() {
         val surface = playerViewProvider()?.videoSurfaceView ?: return
         surface.scaleX = if (isMirrored) -1f else 1f
@@ -475,6 +478,7 @@ class PlayerProToolsHelper(
 
     // region Video Frame Snapshot (Screenshot)
 
+    @OptIn(UnstableApi::class)
     fun captureVideoSnapshot(context: Context) {
         val surface = playerViewProvider()?.videoSurfaceView
         if (surface == null) {

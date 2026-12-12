@@ -90,6 +90,8 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.player.CustomDecoder.Companion.fixSubtitleAlignment
 import com.lagradost.cloudstream3.ui.player.live.LiveHelper
 import com.lagradost.cloudstream3.ui.player.live.PREFERRED_LIVE_OFFSET
+import coil3.SingletonImageLoader
+import com.lagradost.cloudstream3.ui.settings.Globals
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -117,6 +119,7 @@ import java.io.File
 import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
@@ -677,11 +680,23 @@ class CS3IPlayer : IPlayer {
     companion object {
         private const val CRONET_TIMEOUT_MS = 30_000
         private const val MAX_MID_PLAYBACK_RECOVERIES = 4
-        private const val TV_TARGET_BUFFER_BYTES = 24 * 1024 * 1024
-        private const val TV_BACK_BUFFER_MS = 10_000
-        private const val TV_MIN_BUFFER_MS = 15_000
-        private const val TV_MAX_BUFFER_MS = 30_000
+        private const val VERY_LOW_RAM_TARGET_BUFFER_BYTES = 14 * 1024 * 1024
+        private const val VERY_LOW_RAM_BACK_BUFFER_MS = 5_000
+        private const val VERY_LOW_RAM_MIN_BUFFER_MS = 10_000
+        private const val VERY_LOW_RAM_MAX_BUFFER_MS = 20_000
+        private const val TV_TARGET_BUFFER_BYTES = 20 * 1024 * 1024
+        private const val TV_BACK_BUFFER_MS = 8_000
+        private const val TV_MIN_BUFFER_MS = 12_000
+        private const val TV_MAX_BUFFER_MS = 25_000
         private val cronetExecutor by lazy { Executors.newCachedThreadPool() }
+        private val playerOkHttpClient by lazy {
+            app.baseClient.newBuilder()
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .build()
+        }
 
         /**
          * Single shared engine, to minimize the overhead of maintaining many as:
@@ -762,9 +777,9 @@ class CS3IPlayer : IPlayer {
             interceptor: Interceptor?
         ): HttpDataSource.Factory {
             val client = if (interceptor == null) {
-                app.baseClient
+                playerOkHttpClient
             } else {
-                app.baseClient.newBuilder()
+                playerOkHttpClient.newBuilder()
                     .addInterceptor(interceptor)
                     .build()
             }
@@ -777,6 +792,12 @@ class CS3IPlayer : IPlayer {
         }
 
         fun tryCreateEngine(context: Context, diskCacheSize: Long): CronetEngine? {
+            // Skip Chromium native CronetEngine on Android TV / low-RAM devices:
+            // libcronet consumes heavy native C++ RAM & threads and triggers LMK/native crashes on TV SoCs.
+            if (Globals.isLowRamOrTv(context)) {
+                return null
+            }
+
             // Fast case, no need to recreate it
             cronetEngine?.let {
                 return it
@@ -787,8 +808,7 @@ class CS3IPlayer : IPlayer {
                 val builder = CronetEngine.Builder(context)
                     .enableBrotli(true)
                     .enableHttp2(true)
-                    // QUIC UDP streams frequently drop after 5-15 min on Android TV routers/NATs
-                    .enableQuic(!isLayout(TV))
+                    .enableQuic(true)
                     .setLibraryLoader(null)
 
                 if (diskCacheSize > 0L) {
@@ -826,7 +846,7 @@ class CS3IPlayer : IPlayer {
             val source = if (interceptor == null) {
                 if (engine == null) {
                     Log.d(TAG, "Using OkHttpDataSource for $link")
-                    OkHttpDataSource.Factory(app.baseClient).setUserAgent(userAgent)
+                    OkHttpDataSource.Factory(playerOkHttpClient).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
                     CronetDataSource.Factory(engine, cronetExecutor)
@@ -838,7 +858,7 @@ class CS3IPlayer : IPlayer {
                 }
             } else {
                 Log.d(TAG, "Using OkHttpDataSource for $link")
-                val client = app.baseClient.newBuilder()
+                val client = playerOkHttpClient.newBuilder()
                     .addInterceptor(interceptor)
                     .build()
                 OkHttpDataSource.Factory(client).setUserAgent(userAgent)
@@ -1133,8 +1153,8 @@ class CS3IPlayer : IPlayer {
                         2 -> true to true // SW+HW, aka on but prefer sw
                         1 -> false to false // HW, aka off
                         // -1 = automatic
-                        // We do not want tv to have software decoding, because of crashes
-                        else -> isLayout(PHONE or EMULATOR) to false
+                        // Keep TV & low-RAM devices on hardware decoding to prevent FFmpeg native OOM/crashes
+                        else -> (!Globals.isLowRamOrTv(context) && isLayout(PHONE or EMULATOR)) to false
                     }
 
                     val factory = if (isSoftwareDecodingEnabled) {
@@ -1253,23 +1273,35 @@ class CS3IPlayer : IPlayer {
                 .setSeekParameters(SeekParameters(toleranceBeforeUs, toleranceAfterUs))
                 .setLoadControl(
                     run {
-                        val isTv = isLayout(TV)
+                        val isVeryLowRam = Globals.isVeryLowRamDevice(context)
+                        val isLowRamOrTv = Globals.isLowRamOrTv(context)
                         val targetBytes = when {
                             cacheSize > 0 -> if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
-                            isTv -> TV_TARGET_BUFFER_BYTES
+                            isVeryLowRam -> VERY_LOW_RAM_TARGET_BUFFER_BYTES
+                            isLowRamOrTv -> TV_TARGET_BUFFER_BYTES
                             else -> DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
                         }
-                        val minBufMs = if (isTv && videoBufferMs <= 0) TV_MIN_BUFFER_MS else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
+                        val minBufMs = when {
+                            videoBufferMs > 0 -> DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
+                            isVeryLowRam -> VERY_LOW_RAM_MIN_BUFFER_MS
+                            isLowRamOrTv -> TV_MIN_BUFFER_MS
+                            else -> DefaultLoadControl.DEFAULT_MIN_BUFFER_MS
+                        }
                         val maxBufMs = when {
                             videoBufferMs > 0 -> maxOf(videoBufferMs.toInt(), minBufMs)
-                            isTv -> TV_MAX_BUFFER_MS
+                            isVeryLowRam -> VERY_LOW_RAM_MAX_BUFFER_MS
+                            isLowRamOrTv -> TV_MAX_BUFFER_MS
                             else -> DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
                         }
-                        val backBufMs = if (isTv) TV_BACK_BUFFER_MS else 30_000
+                        val backBufMs = when {
+                            isVeryLowRam -> VERY_LOW_RAM_BACK_BUFFER_MS
+                            isLowRamOrTv -> TV_BACK_BUFFER_MS
+                            else -> 30_000
+                        }
                         DefaultLoadControl.Builder()
                             .setTargetBufferBytes(targetBytes)
-                            .setPrioritizeTimeOverSizeThresholds(!isTv || cacheSize > 0)
-                            .setBackBuffer(backBufMs, true)
+                            .setPrioritizeTimeOverSizeThresholds(!isLowRamOrTv || cacheSize > 0)
+                            .setBackBuffer(backBufMs, !isLowRamOrTv)
                             .setBufferDurationsMs(
                                 minBufMs,
                                 maxBufMs,
@@ -1561,7 +1593,50 @@ class CS3IPlayer : IPlayer {
                             }
 
                             Player.STATE_ENDED -> {
-                                event(VideoEndedEvent())
+                                val activeExo = exoPlayer
+                                val curPos = activeExo?.currentPosition ?: 0L
+                                val dur = activeExo?.duration ?: TIME_UNSET
+                                val isPrematureEof =
+                                    activeExo != null &&
+                                        !activeExo.isCurrentMediaItemLive &&
+                                        currentLink != null &&
+                                        dur != TIME_UNSET &&
+                                        dur > 60_000L &&
+                                        curPos > 10_000L &&
+                                        curPos < dur - 25_000L
+
+                                if (isPrematureEof) {
+                                    // Many anime CDNs cut TCP streams cleanly after ~5 minutes (300s),
+                                    // causing ExoPlayer to report STATE_ENDED mid-episode. Reconnect cleanly!
+                                    playbackPosition = curPos
+                                    isPlaying = true
+                                    if (recoveryAttempts < MAX_MID_PLAYBACK_RECOVERIES) {
+                                        val attempt = ++recoveryAttempts
+                                        Log.w(
+                                            TAG,
+                                            "Premature EOF at ${curPos}ms/${dur}ms; reconnecting attempt $attempt/$MAX_MID_PLAYBACK_RECOVERIES"
+                                        )
+                                        event(StatusEvent(CSPlayerLoading.IsPlaying, CSPlayerLoading.IsBuffering))
+                                        recoveryHandler.removeCallbacks(resetRecoveryRunnable)
+                                        recoveryHandler.postDelayed({
+                                            val ctx = lastAppContext
+                                            if (ctx != null) {
+                                                bypassCronetForCurrentLink = true
+                                                reloadPlayer(ctx)
+                                            } else {
+                                                safe {
+                                                    exoPlayer?.seekTo(currentWindow, curPos)
+                                                    exoPlayer?.prepare()
+                                                    exoPlayer?.playWhenReady = true
+                                                }
+                                            }
+                                        }, 1200L)
+                                    } else {
+                                        event(ErrorEvent(ErrorLoadingException("Stream ended early at ${curPos / 1000}s")))
+                                    }
+                                } else {
+                                    event(VideoEndedEvent())
+                                }
                             }
 
                             Player.STATE_BUFFERING -> {
@@ -1586,14 +1661,30 @@ class CS3IPlayer : IPlayer {
                             playbackPosition > 0L
 
                     val isRecoverableMidStreamError = when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_UNSPECIFIED,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
                         PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                        PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
                         PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE,
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
                         PlaybackException.ERROR_CODE_TIMEOUT,
                         PlaybackException.ERROR_CODE_REMOTE_ERROR,
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                         PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                        PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> true
+                        else -> false
+                    }
+
+                    val isDecodeOrParseError = when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                        PlaybackException.ERROR_CODE_DECODING_FAILED,
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                        PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
                         PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> true
                         else -> false
                     }
@@ -1623,14 +1714,16 @@ class CS3IPlayer : IPlayer {
 
                         hasStartedPlayback && isRecoverableMidStreamError && recoveryAttempts < MAX_MID_PLAYBACK_RECOVERIES -> {
                             val attempt = ++recoveryAttempts
-                            val resumePos = maxOf(currentPos, playbackPosition)
+                            val basePos = maxOf(currentPos, playbackPosition)
+                            // On final decode/parse retry, nudge +500ms past a potentially corrupted frame/packet
+                            val resumePos = if (attempt >= 4 && isDecodeOrParseError) basePos + 500L else basePos
                             playbackPosition = resumePos
                             isPlaying = true
                             val delayMs = when (attempt) {
                                 1 -> 1200L
                                 2 -> 2500L
                                 3 -> 2000L
-                                else -> 3500L
+                                else -> 3000L
                             }
                             Log.w(
                                 TAG,
@@ -1640,14 +1733,14 @@ class CS3IPlayer : IPlayer {
                             recoveryHandler.removeCallbacks(resetRecoveryRunnable)
                             recoveryHandler.postDelayed({
                                 val exoNow = exoPlayer ?: return@postDelayed
-                                if (attempt <= 2) {
+                                if (attempt <= 2 && !isDecodeOrParseError) {
                                     safe {
                                         exoNow.seekTo(currentWindow, resumePos)
                                         exoNow.prepare()
                                         exoNow.playWhenReady = true
                                     }
                                 } else {
-                                    // Fresh OkHttp connection + fresh MediaCodec decoder (bypasses Cronet stalls)
+                                    // Fresh OkHttp connection + fresh MediaCodec decoder (bypasses stalls & codec lockups)
                                     bypassCronetForCurrentLink = true
                                     val ctx = lastAppContext
                                     if (ctx != null) {
@@ -1695,18 +1788,7 @@ class CS3IPlayer : IPlayer {
                         }
 
                         Player.STATE_ENDED -> {
-                            // Only play next episode if autoplay is on (default)
-                            if (PreferenceManager.getDefaultSharedPreferences(context)
-                                    ?.getBoolean(
-                                        context.getString(R.string.autoplay_next_key),
-                                        true
-                                    ) == true
-                            ) {
-                                handleEvent(
-                                    CSPlayerEvent.NextEpisode,
-                                    source = PlayerEventSource.Player
-                                )
-                            }
+                            // Handled via VideoEndedEvent in onPlayerStateChanged (with premature EOF protection)
                         }
 
                         Player.STATE_BUFFERING -> {
@@ -1897,6 +1979,10 @@ class CS3IPlayer : IPlayer {
     @MainThread
     private fun loadOnlinePlayer(context: Context, link: ExtractorLink, retry: Boolean = false) {
         Log.i(TAG, "loadOnlinePlayer $link")
+        // Reclaim cached Home/Result poster bitmaps right before video playback on TV/low-RAM devices
+        if (Globals.isLowRamOrTv(context)) {
+            safe { SingletonImageLoader.get(context.applicationContext).memoryCache?.clear() }
+        }
         try {
             val mime = when (link.type) {
                 ExtractorLinkType.M3U8 -> MimeTypes.APPLICATION_M3U8

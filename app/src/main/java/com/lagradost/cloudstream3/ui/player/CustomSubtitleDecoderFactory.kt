@@ -66,6 +66,7 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         var subtitleOffset: Long = 0
         private const val UTF_8 = "UTF-8"
         private const val TAG = "CustomDecoder"
+        private const val MAX_STORED_SUBTITLE_CUES = 4000
         private var overrideEncoding: String? = null
         val style: SaveCaptionStyle get() = SubtitlesFragment.getCurrentSavedStyle()
         private val locationRegex = Regex("""\{\\an(\d+)\}""", RegexOption.IGNORE_CASE)
@@ -240,7 +241,7 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         //https://github.com/LagradOst/CloudStream-2/blob/ddd774ee66810137ff7bd65dae70bcf3ba2d2489/CloudStreamForms/CloudStreamForms/Script/MainChrome.cs#L388
         val subtitleParser = when {
             // "WEBVTT" can be hidden behind invisible characters not filtered by trim
-            trimmedText.substring(0, 10).contains("WEBVTT", ignoreCase = true) -> WebvttParser()
+            trimmedText.take(10).contains("WEBVTT", ignoreCase = true) -> WebvttParser()
             trimmedText.startsWith("<?xml version=\"", ignoreCase = true) -> TtmlParser()
             (trimmedText.startsWith(
                 "[Script Info]",
@@ -297,12 +298,15 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
                 CuesWithTiming(cue.cues, cue.startTimeUs, cue.durationUs)
 
             // Do not apply the offset to the currentSubtitleCues as those are then used for sync subs
-            currentSubtitleCues.add(
-                SubtitleCue(
-                    newCue.startTimeUs / 1000,
-                    newCue.durationUs / 1000,
-                    newCue.cues.map { it.text.toString() })
-            )
+            // Cap size to prevent unbounded memory growth over long anime episodes/movies on Android TV
+            if (currentSubtitleCues.size < MAX_STORED_SUBTITLE_CUES) {
+                currentSubtitleCues.add(
+                    SubtitleCue(
+                        newCue.startTimeUs / 1000,
+                        newCue.durationUs / 1000,
+                        newCue.cues.map { it.text.toString() })
+                )
+            }
 
             // offset timing for the final
             val updatedCues =
@@ -316,8 +320,20 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         }
         Log.i(TAG, "Parse subtitle, current parser: $realDecoder")
         try {
+            // Binary image subtitle formats (PGS/DVB) must NOT be converted through UniversalDetector/String/Regex
+            val mime = fallbackFormat?.sampleMimeType
+            if (mime == MimeTypes.APPLICATION_PGS || mime == MimeTypes.APPLICATION_DVBSUBS) {
+                val binaryDecoder = realDecoder ?: when (mime) {
+                    MimeTypes.APPLICATION_PGS -> PgsParser()
+                    MimeTypes.APPLICATION_DVBSUBS -> DvbParser(fallbackFormat.initializationData)
+                    else -> null
+                }.also { realDecoder = it }
+                binaryDecoder?.parse(data, offset, length, outputOptions, customOutput)
+                return
+            }
+
             val inputString = getStr(data).first
-            Log.i(TAG, "Subtitle preview: ${inputString.substring(0, 30)}")
+            Log.i(TAG, "Subtitle preview: ${inputString.take(30)}")
             if (inputString.isNotBlank()) {
                 var str: String = trimStr(inputString)
                 realDecoder = realDecoder ?: getSubtitleParser(inputString)

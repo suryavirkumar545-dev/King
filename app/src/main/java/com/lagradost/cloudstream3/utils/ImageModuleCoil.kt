@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Build.VERSION.SDK_INT
 import android.util.Log
+import android.util.TypedValue
 import android.widget.ImageView
 import androidx.annotation.DrawableRes
 import coil3.EventListener
@@ -26,32 +27,90 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
+import coil3.size.Precision
 import coil3.util.DebugLogger
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.network.buildDefaultClient
+import com.lagradost.cloudstream3.ui.settings.Globals
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.nio.ByteBuffer
 
 object ImageLoader {
     private const val TAG = "CoilImgLoader"
+    private val tmdbSizeRegex = Regex("""(/t/p/)(?:w\d+|h\d+)/""", RegexOption.IGNORE_CASE)
+    private val imdbResizeRegex = Regex("""\._V1_[^/]*\.(jpg|jpeg|png|webp)$""", RegexOption.IGNORE_CASE)
+    private val anilistCoverRegex = Regex("""(/media/[^/]+/cover/)(?:small|medium)/""", RegexOption.IGNORE_CASE)
+    private val malThumbRegex = Regex("""t\.(jpg|webp)$""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Upgrades known low/medium resolution movie & anime CDN URLs to original/4K quality.
+     * Falls back automatically to the original URL if an upgraded URL fails to load.
+     */
+    internal fun upgradeTo4kImageUrl(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return trimmed
+        val lower = trimmed.lowercase()
+        return when {
+            lower.contains("image.tmdb.org/t/p/") ->
+                trimmed.replace(tmdbSizeRegex, "$1original/")
+
+            lower.contains("media-amazon.com/images/m/") ||
+                lower.contains("ssl-images-amazon.com/images/m/") ->
+                trimmed.replace(imdbResizeRegex, "._V1_FMjpg_UX2160_.$1")
+
+            lower.contains("assets.fanart.tv/preview/") ->
+                trimmed.replace("/preview/", "/fanart/", ignoreCase = true)
+
+            lower.contains("anilist.co/") && anilistCoverRegex.containsMatchIn(trimmed) ->
+                trimmed.replace(anilistCoverRegex, "$1large/")
+
+            lower.contains("artworks.thetvdb.com/banners/") && lower.endsWith("_t.jpg") ->
+                trimmed.dropLast(6) + ".jpg"
+
+            lower.contains("cdn.myanimelist.net/images/") && malThumbRegex.containsMatchIn(trimmed) ->
+                trimmed.replace(malThumbRegex, "l.$1")
+
+            else -> trimmed
+        }
+    }
+
+    private fun ImageView.isRasterDrawableRes(@DrawableRes resId: Int): Boolean {
+        return try {
+            val tv = TypedValue()
+            resources.getValue(resId, tv, true)
+            val name = tv.string?.toString()?.lowercase() ?: return false
+            name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp")
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     internal fun buildImageLoader(context: PlatformContext): ImageLoader {
         val isBrokenHardware = hasPotentialBrokenHardware()
+        val isLowRamOrTv = Globals.isLowRamOrTv(context)
+        val isTvDevice = Globals.isTvDevice(context)
+        val memCachePercent = if (isLowRamOrTv) 0.05 else 0.1
+        val diskCacheMaxBytes = if (isLowRamOrTv) 128L * 1024 * 1024 else 512L * 1024 * 1024
         return ImageLoader.Builder(context)
-            .crossfade(200)
-            .allowHardware(SDK_INT >= 28 && !isBrokenHardware)
+            .crossfade(if (isLowRamOrTv) 100 else 200)
+            // Full 32-bit color & exact view-size precision for ultra-crisp 4K TV & phone rendering
+            .bitmapConfig(Bitmap.Config.ARGB_8888)
+            .precision(Precision.EXACT)
+            // On Android TV, hardware bitmaps share limited GPU/CMA surfaces with 1080p/4K MediaCodec decoders
+            .allowHardware(SDK_INT >= 28 && !isBrokenHardware && !isTvDevice)
             .diskCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
-                MemoryCache.Builder().maxSizePercent(context, 0.1)//10 % of heap for mem-cache
+                MemoryCache.Builder().maxSizePercent(context, memCachePercent)
                     .strongReferencesEnabled(false)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.cacheDir.resolve("cs3_image_cache").toOkioPath())
-                    .maxSizeBytes(512L * 1024 * 1024) // 512 MB
+                    .maxSizeBytes(diskCacheMaxBytes)
                     .maxSizePercent(0.04) // max 4% of storage for disk caching
                     .build()
             }
@@ -64,9 +123,6 @@ object ImageLoader {
                 } // sw decoder
             }
             .apply {
-                if (isBrokenHardware) { // coil will auto choose optimal config on modern device
-                    bitmapConfig(Bitmap.Config.ARGB_8888)
-                }
                 setupCoilLogger()
             }
             .build()
@@ -99,19 +155,45 @@ object ImageLoader {
         // clear image to avoid loading & flickering issue at fast scrolling (~recycler view/lazy column)
         this.dispose()
         if (imageData == null) return
-        // setImageResource is better than coil3 on resources due to attr
+        // Vector/attr XML resources use setImageResource directly; 4K raster drawables load via Coil
+        // so Coil decodes off the main thread at exact display resolution without OOM on Fire TV.
         if (imageData is Int) {
-            this.setImageResource(imageData); return
+            if (!isRasterDrawableRes(imageData)) {
+                this.setImageResource(imageData)
+                return
+            }
+            this.load(imageData, SingletonImageLoader.get(context)) {
+                builder()
+            }
+            return
         }
+
+        val rawUrl = imageData as? String
+        val upgradedUrl = rawUrl?.let { upgradeTo4kImageUrl(it) }
+        val finalData: Any = upgradedUrl ?: imageData
+        val hasFallback = rawUrl != null && upgradedUrl != null && upgradedUrl != rawUrl
+
+        val builtHeaders = NetworkHeaders.Builder().also { headerBuilder ->
+            headerBuilder["User-Agent"] = USER_AGENT
+            headers?.forEach { (key, value) ->
+                headerBuilder[key] = value
+            }
+        }.build()
+
         // headers can be overridden by extensions.
-        this.load(imageData, SingletonImageLoader.get(context)) {
-            this.httpHeaders(NetworkHeaders.Builder().also { headerBuilder ->
-                headerBuilder["User-Agent"] = USER_AGENT
-                headers?.forEach { (key, value) ->
-                    headerBuilder[key] = value
-                }
-            }.build())
+        this.load(finalData, SingletonImageLoader.get(context)) {
+            this.httpHeaders(builtHeaders)
             builder() // if passed
+            if (hasFallback) {
+                listener(
+                    onError = { _, _ ->
+                        this@loadImageInternal.load(rawUrl, SingletonImageLoader.get(context)) {
+                            this.httpHeaders(builtHeaders)
+                            builder()
+                        }
+                    }
+                )
+            }
         }
     }
 

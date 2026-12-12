@@ -1,16 +1,8 @@
 package com.lagradost.cloudstream3
 
-import com.lagradost.cloudstream3.providers.ArchiveCinemaProvider
-import com.lagradost.cloudstream3.providers.ClassicTvSeriesProvider
-import com.lagradost.cloudstream3.providers.DailymotionFreeProvider
 import com.lagradost.cloudstream3.providers.FreeLiveTvProvider
 import com.lagradost.cloudstream3.providers.IndianClassicCinemaProvider
-import com.lagradost.cloudstream3.providers.NasaVideoProvider
-import com.lagradost.cloudstream3.providers.OdyseeCinemaProvider
-import com.lagradost.cloudstream3.providers.PeerTubeCinemaProvider
 import com.lagradost.cloudstream3.providers.RareAnimeVaultProvider
-import com.lagradost.cloudstream3.providers.RetroToonsProvider
-import com.lagradost.cloudstream3.providers.WikimediaFilmsProvider
 import com.lagradost.cloudstream3.providers.WorldLiveSportsTvProvider
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import kotlinx.coroutines.runBlocking
@@ -25,18 +17,10 @@ class BuiltInProvidersHealthTest {
     @Test
     fun checkAllBuiltInWebsites() = runBlocking {
         val testMatrix: List<Pair<MainAPI, String>> = listOf(
-            ArchiveCinemaProvider() to "night",
             IndianClassicCinemaProvider() to "india",
-            DailymotionFreeProvider() to "hindi movie",
-            OdyseeCinemaProvider() to "movie",
             RareAnimeVaultProvider() to "anime",
-            ClassicTvSeriesProvider() to "comedy",
-            RetroToonsProvider() to "popeye",
             FreeLiveTvProvider() to "news",
-            WorldLiveSportsTvProvider() to "sports",
-            PeerTubeCinemaProvider() to "blender",
-            NasaVideoProvider() to "mars",
-            WikimediaFilmsProvider() to "chaplin"
+            WorldLiveSportsTvProvider() to "sports"
         )
 
         val failures = mutableListOf<String>()

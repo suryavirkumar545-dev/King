@@ -453,9 +453,10 @@ class GeneratorPlayer : FullScreenPlayer() {
             return
         }
 
-        // setup the notification when starting the player (skip on Android TV to save RAM & avoid OS notification crashes)
+        // setup the notification when starting the player (skip on Android TV / low-RAM to save RAM & avoid OS notification crashes)
         if (player is ExoPlayer && !isLayout(TV)) {
             val ctx = context ?: return
+            if (com.lagradost.cloudstream3.ui.settings.Globals.isLowRamOrTv(ctx)) return
             safe {
                 getMediaNotification(ctx).apply {
                     setPlayer(player)
@@ -1650,6 +1651,7 @@ class GeneratorPlayer : FullScreenPlayer() {
             if (savedPos > 15_000L && !hasAutoRefreshedExpiredLinks && viewModel.generator != null) {
                 hasAutoRefreshedExpiredLinks = true
                 lastAutoRefreshPosMs = savedPos
+                isNextEpisode = false // Ensure loadLink resumes from savedPos via getPos(), not 0L
                 Log.w(TAG, "Mid-episode link failed at ${savedPos}ms with no mirrors left; refreshing links automatically")
                 showToast(R.string.player_reconnecting_stream, Toast.LENGTH_SHORT)
                 viewModel.loadLinks()
@@ -1657,6 +1659,32 @@ class GeneratorPlayer : FullScreenPlayer() {
             }
         }
         super.playerError(exception)
+    }
+
+    override fun retryCurrentStream() {
+        val savedPos = player.getPosition() ?: 0L
+        val savedDur = player.getDuration() ?: 0L
+        if (savedPos > 0L && savedDur > 0L) {
+            DataStoreHelper.setViewPosAndResume(
+                viewModel.state.generatorState?.id,
+                savedPos,
+                savedDur,
+                currentMeta,
+                nextMeta
+            )
+        }
+        isNextEpisode = false
+        hasAutoRefreshedExpiredLinks = false
+        viewModel.forceClearCache = true
+        showToast(R.string.player_reconnecting_stream, Toast.LENGTH_SHORT)
+        if (viewModel.generator != null) {
+            viewModel.loadLinks()
+        } else {
+            context?.let { ctx ->
+                player.saveData()
+                player.reloadPlayer(ctx)
+            }
+        }
     }
 
     private fun noLinksFound() {
@@ -1732,6 +1760,11 @@ class GeneratorPlayer : FullScreenPlayer() {
         // Atomic operation to prevent double loading
         if (!isPlayerActive.compareAndSet(false, true)) {
             return
+        }
+        context?.let { ctx ->
+            if (com.lagradost.cloudstream3.ui.settings.Globals.isLowRamOrTv(ctx)) {
+                safe { coil3.SingletonImageLoader.get(ctx.applicationContext).memoryCache?.clear() }
+            }
         }
         loadLink(firstAvailableLink, false)
         showPlayerMetadata()

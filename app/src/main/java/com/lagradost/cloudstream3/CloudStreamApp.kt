@@ -76,8 +76,10 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
         // buildImageLoader(applicationContext)
 
         ExceptionHandler(filesDir.resolve("last_error")) {
-            val intent = context!!.packageManager.getLaunchIntentForPackage(context!!.packageName)
-            startActivity(Intent.makeRestartActivityTask(intent!!.component))
+            val ctx = context ?: this
+            val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+            val component = intent?.component ?: return@ExceptionHandler
+            startActivity(Intent.makeRestartActivityTask(component))
         }.also {
             exceptionHandler = it
             Thread.setDefaultUncaughtExceptionHandler(it)
@@ -89,6 +91,23 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
     override fun attachBaseContext(base: Context?) {
         super.attachBaseContext(base)
         context = base
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            safe {
+                SingletonImageLoader.get(applicationContext).memoryCache?.clear()
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        safe {
+            SingletonImageLoader.get(applicationContext).memoryCache?.clear()
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

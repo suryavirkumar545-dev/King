@@ -12,6 +12,8 @@ import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
+import com.lagradost.cloudstream3.mvvm.safe
+import com.lagradost.cloudstream3.ui.settings.Globals
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.Coroutines.ioSafe
@@ -70,8 +72,9 @@ interface IPreviewGenerator {
                     ctx.getString(R.string.preview_seekbar_key), true
                 ) == false
             } ?: false
-            /** because TV has low ram + not show we disable this for now */
-            return if (isLayout(TV) || userDisabled) {
+            /** Disable preview decoding on TV / low-RAM devices to prevent 2nd hardware decoder contention and OOM */
+            val isLowRamOrTv = Globals.isLowRamOrTv(CloudStreamApp.context)
+            return if (isLayout(TV) || isLowRamOrTv || userDisabled) {
                 empty()
             } else {
                 PreviewGenerator()
@@ -326,81 +329,84 @@ private class M3u8PreviewGenerator(override var params: ImageParams) : IPreviewG
                 //        deleteOnExit()
                 //    }
                 val retriever = MediaMetadataRetriever()
-                val hsl = M3u8Helper2.hslLazy(
-                    M3u8Helper.M3u8Stream(
-                        streamUrl = url,
-                        headers = headers
-                    ),
-                    selectBest = false,
-                    requireAudio = false,
-                )
+                try {
+                    val hsl = M3u8Helper2.hslLazy(
+                        M3u8Helper.M3u8Stream(
+                            streamUrl = url,
+                            headers = headers
+                        ),
+                        selectBest = false,
+                        requireAudio = false,
+                    )
 
-                // no support for encryption atm
-                if (hsl.isEncrypted) {
-                    Log.i(TAG, "m3u8 is encrypted")
-                    totalImages = 0
-                    return@withContext
-                }
+                    // no support for encryption atm
+                    if (hsl.isEncrypted) {
+                        Log.i(TAG, "m3u8 is encrypted")
+                        totalImages = 0
+                        return@withContext
+                    }
 
-                // total duration of the entire m3u8 in seconds
-                val duration = hsl.allTsLinks.sumOf { it.time ?: 0.0 }
-                durationMs = (duration * 1000.0).toLong()
-                val durationInv = 1.0 / duration
+                    // total duration of the entire m3u8 in seconds
+                    val duration = hsl.allTsLinks.sumOf { it.time ?: 0.0 }
+                    durationMs = (duration * 1000.0).toLong()
+                    val durationInv = 1.0 / duration
 
-                // if the total duration is less then 10s then something is very wrong or
-                // too short playback to matter
-                if (duration <= 10.0) {
-                    totalImages = 0
-                    return@withContext
-                }
+                    // if the total duration is less then 10s then something is very wrong or
+                    // too short playback to matter
+                    if (duration <= 10.0) {
+                        totalImages = 0
+                        return@withContext
+                    }
 
-                totalImages = hsl.allTsLinks.size
+                    totalImages = hsl.allTsLinks.size
 
-                // we cant init directly as it is no guarantee of in order
-                prefixSum = Array(hsl.allTsLinks.size + 1) { 0.0 }
-                var runningSum = 0.0
-                for (i in hsl.allTsLinks.indices) {
-                    runningSum += (hsl.allTsLinks[i].time ?: 0.0)
-                    prefixSum[i + 1] = runningSum * durationInv
-                }
-                synchronized(images) {
-                    images = Array(hsl.size) { null }
-                    loadedImages = 0
-                }
+                    // we cant init directly as it is no guarantee of in order
+                    prefixSum = Array(hsl.allTsLinks.size + 1) { 0.0 }
+                    var runningSum = 0.0
+                    for (i in hsl.allTsLinks.indices) {
+                        runningSum += (hsl.allTsLinks[i].time ?: 0.0)
+                        prefixSum[i + 1] = runningSum * durationInv
+                    }
+                    synchronized(images) {
+                        images = Array(hsl.size) { null }
+                        loadedImages = 0
+                    }
 
-                val maxLod = ceil(log2(duration)).toInt().coerceIn(MIN_LOD, MAX_LOD)
-                val count = hsl.allTsLinks.size
-                for (l in 1..maxLod) {
-                    val items = (1 shl (l - 1))
-                    for (i in 0 until items) {
-                        val index = (count.div(1 shl l) + (i * count) / items).coerceIn(0, hsl.size)
-                        if (synchronized(images) { images[index] } != null) {
-                            continue
-                        }
-                        Log.i(TAG, "Generating preview for $index")
-
-                        val ts = hsl.allTsLinks[index]
-                        try {
-                            retriever.setDataSource(ts.url, hsl.headers)
-                            if (!isActive) {
-                                return@withContext
+                    val maxLod = ceil(log2(duration)).toInt().coerceIn(MIN_LOD, MAX_LOD)
+                    val count = hsl.allTsLinks.size
+                    for (l in 1..maxLod) {
+                        val items = (1 shl (l - 1))
+                        for (i in 0 until items) {
+                            val index = (count.div(1 shl l) + (i * count) / items).coerceIn(0, hsl.size)
+                            if (synchronized(images) { images[index] } != null) {
+                                continue
                             }
-                            val img = retriever.image(0, params)
-                            if (!isActive) {
-                                return@withContext
+                            Log.i(TAG, "Generating preview for $index")
+
+                            val ts = hsl.allTsLinks[index]
+                            try {
+                                retriever.setDataSource(ts.url, hsl.headers)
+                                if (!isActive) {
+                                    return@withContext
+                                }
+                                val img = retriever.image(0, params)
+                                if (!isActive) {
+                                    return@withContext
+                                }
+                                if (img == null || img.width <= 1 || img.height <= 1) continue
+                                synchronized(images) {
+                                    images[index] = img
+                                    loadedImages += 1
+                                }
+                            } catch (t: Throwable) {
+                                logError(t)
+                                continue
                             }
-                            if (img == null || img.width <= 1 || img.height <= 1) continue
-                            synchronized(images) {
-                                images[index] = img
-                                loadedImages += 1
-                            }
-                        } catch (t: Throwable) {
-                            logError(t)
-                            continue
                         }
                     }
+                } finally {
+                    safe { retriever.release() }
                 }
-
             }
         }
     }
@@ -501,6 +507,7 @@ private class Mp4PreviewGenerator(override var params: ImageParams) : IPreviewGe
     override fun release() {
         currentJob?.cancel()
         clear(false)
+        safe { retriever.release() }
     }
 
     override var durationMs: Long = 0L

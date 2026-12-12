@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/movie_adda_logo_1796744473259"
+        android:drawable="@drawable/movie_adda_new_logo_1797075684966"
         android:gravity="center" />
 </layer-list>

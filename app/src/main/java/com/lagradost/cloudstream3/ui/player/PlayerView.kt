@@ -28,6 +28,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.MainThread
 import androidx.annotation.OptIn
+import androidx.appcompat.app.AlertDialog
 import androidx.core.view.isGone
 import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
@@ -61,6 +62,7 @@ import com.lagradost.cloudstream3.ui.subtitles.SaveCaptionStyle
 import com.lagradost.cloudstream3.ui.subtitles.SubtitlesFragment
 import com.lagradost.cloudstream3.utils.AppContextUtils
 import com.lagradost.cloudstream3.utils.AppContextUtils.requestLocalAudioFocus
+import com.lagradost.cloudstream3.utils.AppContextUtils.setDefaultFocus
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import com.lagradost.cloudstream3.utils.UIHelper.hideKeyboard
 import com.lagradost.cloudstream3.utils.UIHelper.hideSystemUI
@@ -126,6 +128,7 @@ class PlayerView @JvmOverloads constructor(
         fun exitedPipMode() {}
         fun hasNextMirror(): Boolean = false
         fun nextMirror() {}
+        fun retryCurrentStream() {}
         fun shouldPreventAutoPlayOnEnd(): Boolean = false
         fun onDownload(event: DownloadEvent) {}
         fun playerError(exception: Throwable) {}
@@ -171,6 +174,7 @@ class PlayerView @JvmOverloads constructor(
     var currentPlayerStatus: CSPlayerLoading = CSPlayerLoading.IsBuffering
     var mMediaSession: MediaSession? = null
     private var pipReceiver: BroadcastReceiver? = null
+    private var activeErrorDialog: AlertDialog? = null
 
     /** Auto-hide */
     private var autoHideToken = 0
@@ -421,6 +425,9 @@ class PlayerView @JvmOverloads constructor(
 
             // Apply duration-mode display (remaining time vs elapsed); TV always shows remaining
             setRemainingTimeCounter(durationMode || isLayout(TV))
+
+            // Keep Android TV awake right from player initialization/loading to prevent 5-min screensaver triggers
+            keepScreenOn(true)
         }
     }
 
@@ -429,7 +436,7 @@ class PlayerView @JvmOverloads constructor(
     var fullscreenNotch: Boolean = true // TODO SETTING
 
     fun enterFullscreen(updateOrientation: () -> Unit = {}) {
-        val activity = context as? Activity
+        val activity = context.findActivity()
         if (isFullScreen) {
             activity?.hideSystemUI()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && fullscreenNotch) {
@@ -442,7 +449,7 @@ class PlayerView @JvmOverloads constructor(
     }
 
     fun exitFullscreen() {
-        val activity = context as? Activity
+        val activity = context.findActivity()
         gestureHelper.resetZoomToDefault()
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
         // Simply resets brightness and notch settings that might have been overridden.
@@ -477,8 +484,11 @@ class PlayerView @JvmOverloads constructor(
         // keyEventListener is deregistered in onPause so that the incoming player's
         // onResume can register its own listener without racing against release().
 
+        safe { activeErrorDialog?.dismiss() }
+        activeErrorDialog = null
+
         PlayerPipHelper.updatePIPModeActions(
-            context as? Activity,
+            context.findActivity(),
             CSPlayerLoading.IsPaused,
             false,
             null
@@ -600,7 +610,7 @@ class PlayerView @JvmOverloads constructor(
         }
 
         PlayerPipHelper.updatePIPModeActions(
-            context as? Activity,
+            context.findActivity(),
             isPlaying,
             hasPipModeSupport,
             player.getAspectRatio()
@@ -609,7 +619,7 @@ class PlayerView @JvmOverloads constructor(
 
     private fun requestAudioFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            (context as? Activity)?.requestLocalAudioFocus(AppContextUtils.getFocusRequest())
+            context.findActivity()?.requestLocalAudioFocus(AppContextUtils.getFocusRequest())
         }
     }
 
@@ -645,11 +655,37 @@ class PlayerView @JvmOverloads constructor(
                 showToast(message, Toast.LENGTH_SHORT)
                 callbacks?.nextMirror()
             } else {
-                showToast(
-                    context.getString(R.string.no_links_found_toast) + "\n" + message,
-                    Toast.LENGTH_LONG
-                )
-                (context.findActivity() as? FragmentActivity)?.popCurrentPage()
+                val hostActivity = context.findActivity() as? FragmentActivity
+                val currentPos = player.getPosition() ?: 0L
+                // If playback was already underway (>15s), offer Retry instead of abruptly kicking out
+                if (currentPos > 15_000L && hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
+                    if (activeErrorDialog?.isShowing == true) return
+                    safe {
+                        activeErrorDialog = AlertDialog.Builder(hostActivity)
+                            .setTitle(R.string.player_stream_interrupted_title)
+                            .setMessage(message)
+                            .setCancelable(true)
+                            .setPositiveButton(R.string.player_retry_stream) { dialog, _ ->
+                                dialog.dismiss()
+                                activeErrorDialog = null
+                                callbacks?.retryCurrentStream()
+                            }
+                            .setNegativeButton(R.string.player_exit_player) { dialog, _ ->
+                                dialog.dismiss()
+                                activeErrorDialog = null
+                                hostActivity.popCurrentPage()
+                            }
+                            .setOnDismissListener { activeErrorDialog = null }
+                            .show()
+                            .also { it.setDefaultFocus() }
+                    }
+                } else {
+                    showToast(
+                        context.getString(R.string.no_links_found_toast) + "\n" + message,
+                        Toast.LENGTH_LONG
+                    )
+                    hostActivity?.popCurrentPage()
+                }
             }
         }
 

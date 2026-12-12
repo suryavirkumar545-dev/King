@@ -1044,4 +1044,7 @@
     <string name="player_copy_link_copied">Streaming link copied</string>
     <string name="player_copy_link_unavailable">No streaming link available to copy</string>
     <string name="player_reconnecting_stream">Reconnecting stream…</string>
+    <string name="player_stream_interrupted_title">Stream Interrupted</string>
+    <string name="player_retry_stream">Retry</string>
+    <string name="player_exit_player">Exit</string>
 </resources>

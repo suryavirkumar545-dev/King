@@ -164,6 +164,7 @@
 
         <activity
             android:name=".ui.account.AccountSelectActivity"
+            android:banner="@mipmap/ic_banner"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
             android:exported="true">
             <intent-filter android:exported="true">
