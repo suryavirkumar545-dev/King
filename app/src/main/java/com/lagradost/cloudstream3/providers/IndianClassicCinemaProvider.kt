@@ -17,8 +17,10 @@ class IndianClassicCinemaProvider : ArchiveOrgBaseProvider() {
 
     override val mainPage = mainPageOf(
         "mediatype:movies AND (subject:hindi OR subject:bollywood)" to "Classic Hindi Cinema",
+        "mediatype:movies AND (subject:hindi OR subject:bollywood) AND (subject:comedy OR subject:drama OR subject:romance)" to "Hindi Comedy & Drama Classics",
         "mediatype:movies AND (subject:tamil OR subject:telugu OR subject:malayalam OR subject:bengali)" to "Regional & South Classics",
         "mediatype:movies AND (subject:india OR subject:indian) AND subject:documentary" to "Indian Heritage & Documentaries",
-        "mediatype:movies AND (subject:india AND (subject:drama OR subject:classic OR subject:cinema))" to "Golden Era Indian Films"
+        "mediatype:movies AND (subject:india AND (subject:drama OR subject:classic OR subject:cinema))" to "Golden Era Indian Films",
+        "mediatype:movies AND (subject:india OR subject:hindi) AND (subject:short OR subject:culture OR subject:music)" to "Indian Short Films & Culture"
     )
 }

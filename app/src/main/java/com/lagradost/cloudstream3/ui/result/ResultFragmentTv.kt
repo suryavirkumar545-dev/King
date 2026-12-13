@@ -76,6 +76,18 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
     override fun onDestroyView() {
         updateUIEvent -= ::updateUI
         activity?.detachBackPressedCallback(this@ResultFragmentTv.toString())
+        loadingDialog?.dismissSafe(activity)
+        loadingDialog = null
+        popupDialog?.dismissSafe(activity)
+        popupDialog = null
+        binding?.apply {
+            backgroundPoster.setImageDrawable(null)
+            resultPoster.setImageDrawable(null)
+            backgroundPosterWatermarkBadgeHolder.setImageDrawable(null)
+            resultRecommendationsList.adapter = null
+            resultCastItems.adapter = null
+            resultEpisodes.adapter = null
+        }
         super.onDestroyView()
     }
 

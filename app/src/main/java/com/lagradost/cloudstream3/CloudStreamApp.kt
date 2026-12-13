@@ -148,6 +148,7 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
             if (appCtx != null) {
                 safe { SingletonImageLoader.get(appCtx).memoryCache?.clear() }
             }
+            safe { com.lagradost.cloudstream3.utils.downloader.DownloadUtils.clearBitmapCache() }
             safe { com.lagradost.cloudstream3.ui.home.HomeChildItemAdapter.sharedPool.clear() }
             safe { com.lagradost.cloudstream3.ui.home.ParentItemAdapter.sharedPool.clear() }
             safe { com.lagradost.cloudstream3.ui.search.SearchAdapter.sharedPool.clear() }

@@ -27,9 +27,57 @@ fun Requests.initClient(context: Context, ignoreSSL: Boolean = false) {
 }
 
 
+@Volatile
+private var sharedHttpCache: Cache? = null
+private val cacheLock = Any()
+
+private fun getSharedHttpCache(context: Context): Cache {
+    sharedHttpCache?.let { return it }
+    return synchronized(cacheLock) {
+        sharedHttpCache?.let { return@synchronized it }
+        val appCtx = context.applicationContext
+        val maxSize = if (com.lagradost.cloudstream3.ui.settings.Globals.isVeryLowRamDevice(appCtx)) {
+            10L * 1024L * 1024L // 10 MiB on Fire TV Sticks / low-RAM TVs
+        } else {
+            50L * 1024L * 1024L // 50 MiB
+        }
+        Cache(
+            directory = File(appCtx.cacheDir, "http_cache"),
+            maxSize = maxSize
+        ).also { sharedHttpCache = it }
+    }
+}
+
 // Backwards compatible constructor, mark as deprecated later
 fun buildDefaultClient(context: Context): OkHttpClient {
     return buildDefaultClient(context, false)
+}
+
+/** Dedicated OkHttpClient for Coil image fetching (Coil manages its own DiskCache, so no duplicate http_cache). */
+fun buildImageOkHttpClient(context: Context): OkHttpClient {
+    safe { Security.insertProviderAt(Conscrypt.newProvider(), 1) }
+
+    val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
+    val dns = settingsManager.getInt(context.getString(R.string.dns_pref), 2)
+    return OkHttpClient.Builder()
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
+        .cache(null)
+        .apply {
+            when (dns) {
+                1 -> addGoogleDns()
+                2 -> addCloudFlareDns()
+                4 -> addAdGuardDns()
+                5 -> addDNSWatchDns()
+                6 -> addQuad9Dns()
+                7 -> addDnsSbDns()
+                8 -> addCanadianShieldDns()
+            }
+        }
+        .build()
 }
 
 /** Only use ignoreSSL if you know what you are doing*/
@@ -46,18 +94,7 @@ fun buildDefaultClient(context: Context, ignoreSSL: Boolean = false): OkHttpClie
                 ignoreAllSSLErrors()
             }
         }
-        .cache(
-            // Note that you need to add a ResponseInterceptor to make this 100% active.
-            // The server response dictates if and when stuff should be cached.
-            Cache(
-                directory = File(context.cacheDir, "http_cache"),
-                maxSize = if (com.lagradost.cloudstream3.ui.settings.Globals.isVeryLowRamDevice(context)) {
-                    10L * 1024L * 1024L // 10 MiB on Fire TV Sticks / low-RAM TVs
-                } else {
-                    50L * 1024L * 1024L // 50 MiB
-                }
-            )
-        ).apply {
+        .cache(getSharedHttpCache(context)).apply {
             when (dns) {
                 1 -> addGoogleDns()
                 2 -> addCloudFlareDns()

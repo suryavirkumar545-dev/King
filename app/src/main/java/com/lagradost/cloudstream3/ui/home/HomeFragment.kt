@@ -617,6 +617,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     override fun onDestroyView() {
         (activity as? ComponentActivity)?.detachBackPressedCallback("HomeFragment_BackPress")
         bottomSheetDialog?.ownHide()
+        binding?.homeLoadingShimmer?.stopShimmer()
+        binding?.homeMasterRecycler?.adapter = null
+        homeMasterAdapter = null
         super.onDestroyView()
     }
 
@@ -642,8 +645,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     var lastSavedHomepage: String? = null
 
     fun saveHomepageToTV(page: Map<String, HomeViewModel.ExpandableHomepageList>) {
-        // No need to update for phone
-        if (isLayout(PHONE)) {
+        // No need to update for phone or Amazon Fire TV (Fire OS does not use Android TV Channels)
+        if (isLayout(PHONE) || android.os.Build.MANUFACTURER.equals("Amazon", ignoreCase = true)) {
             return
         }
         val (name, data) = page.entries.firstOrNull() ?: return
@@ -748,6 +751,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             }
 
 
+            val scrollLocationRect = IntArray(2)
             homeMasterRecycler.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     if (isLayout(PHONE)) {
@@ -771,32 +775,15 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                             // The first view is not visible, so we can assume we have scrolled past it
                             scrollParent.isVisible = false
                         } else {
-                            // A bit weird, but this is a major limitation we are working around here
-                            // 1. We cant have a real parent to the recyclerview as android cant layout that without lagging
-                            // 2. We cant put the view in the recyclerview, as it should always be shown
-                            // 3. We cant mirror the view in the recyclerview as then it causes focus issues when swaping out the mirror view
-                            //
-                            // This means that if we want to have a parent view to the recyclerview we are out of luck
-                            // Instead this uses getLocationInWindow to calculate how much the view should be scrolled
-                            // as recyclerView has no scrollY (always 0)
-                            //
-                            // Then it manually "scrolls" it to the correct position
-                            //
-                            // Hopefully getLocationInWindow acts correctly on all devices
-                            val rect = IntArray(2)
-                            view.getLocationInWindow(rect)
+                            view.getLocationInWindow(scrollLocationRect)
+                            val translatedY = scrollLocationRect[1].toFloat() - 60.toPx
                             scrollParent.isVisible = true
-                            scrollParent.translationY = rect[1].toFloat() - 60.toPx
+                            scrollParent.translationY = translatedY
 
                             // Move the TV layout real time clock out of the way too
                             // We check if we have the correct layout and if the clock is enabled
-                            if(isLayout(TV) && binding.homeClock.isVisible) {
-                                val scrollParent = binding.homeClock
-
-                                val rect = IntArray(2)
-                                view.getLocationInWindow(rect)
-                                scrollParent.isVisible = true
-                                scrollParent.translationY = rect[1].toFloat() - 60.toPx
+                            if (isLayout(TV) && binding.homeClock.isVisible) {
+                                binding.homeClock.translationY = translatedY
                             }
                         }
                     }

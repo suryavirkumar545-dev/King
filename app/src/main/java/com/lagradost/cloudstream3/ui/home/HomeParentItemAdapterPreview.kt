@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.Observer
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
@@ -581,9 +582,49 @@ class HomeParentItemAdapterPreview(
                 }
             }
 
+        private var isPreviewCallbackRegistered = false
+        private var isObserversAttached = false
+
+        private val previewObserver = Observer<Resource<Pair<Boolean, List<LoadResponse>>>> {
+            updatePreview(it)
+        }
+        private val resumeObserver = Observer<List<SearchResponse>> {
+            updateResume(it)
+        }
+        private val bookmarksObserver = Observer<Pair<Boolean, List<SearchResponse>>> {
+            updateBookmarks(it)
+        }
+        private val watchStatusObserver = Observer<Pair<Set<WatchType>, Set<WatchType>>> { (checked, visible) ->
+            for ((chip, watch) in toggleList) {
+                chip.apply {
+                    isVisible = visible.contains(watch)
+                    isChecked = checked.contains(watch)
+                }
+            }
+            toggleListHolder?.isGone = visible.isEmpty()
+        }
+        private val accountObserver = Observer<DataStoreHelper.Account?> { currentAccount ->
+            headProfilePic?.loadImage(currentAccount?.image)
+            alternateHeadProfilePic?.loadImage(currentAccount?.image)
+        }
+
+        private fun detachObservers() {
+            if (!isObserversAttached) return
+            isObserversAttached = false
+            viewModel.preview.removeObserver(previewObserver)
+            viewModel.resumeWatching.removeObserver(resumeObserver)
+            viewModel.bookmarks.removeObserver(bookmarksObserver)
+            viewModel.availableWatchStatusTypes.removeObserver(watchStatusObserver)
+            viewModel.currentAccount.removeObserver(accountObserver)
+        }
+
         fun onViewDetachedFromWindow() {
             stopAutoScroll()
-            previewViewpager.unregisterOnPageChangeCallback(previewCallback)
+            if (isPreviewCallbackRegistered) {
+                isPreviewCallbackRegistered = false
+                previewViewpager.unregisterOnPageChangeCallback(previewCallback)
+            }
+            detachObservers()
         }
 
         private val toggleList = listOf<Pair<Chip, WatchType>>(
@@ -633,11 +674,6 @@ class HomeParentItemAdapterPreview(
 
             headProfilePicCard?.isGone = isLayout(TV or EMULATOR)
             alternateHeadProfilePicCard?.isGone = isLayout(TV or EMULATOR)
-
-            (headProfilePic ?: alternateHeadProfilePic)?.observe(viewModel.currentAccount) { currentAccount ->
-                headProfilePic?.loadImage(currentAccount?.image)
-                alternateHeadProfilePic?.loadImage(currentAccount?.image)
-            }
 
             headProfilePicCard?.setOnClickListener {
                 activity?.showAccountSelectLinear()
@@ -893,33 +929,22 @@ class HomeParentItemAdapterPreview(
         }
 
         fun onViewAttachedToWindow() {
-            previewViewpager.registerOnPageChangeCallback(previewCallback)
+            if (!isPreviewCallbackRegistered) {
+                isPreviewCallbackRegistered = true
+                previewViewpager.registerOnPageChangeCallback(previewCallback)
+            }
 
-            previewViewpager.apply {
-                observe(viewModel.preview) {
-                    updatePreview(it)
-                }
-                /*if (binding is FragmentHomeHeadTvBinding) {
-                    observe(viewModel.apiName) { name ->
-                        binding.homePreviewChangeApi.text = name
-                        binding.homePreviewReloadProvider.isGone = (name == noneApi.name)
-                    }
-                }*/
-                observe(viewModel.resumeWatching) {
-                    updateResume(it)
-                }
-                observe(viewModel.bookmarks) {
-                    updateBookmarks(it)
-                }
-                observe(viewModel.availableWatchStatusTypes) { (checked, visible) ->
-                    for ((chip, watch) in toggleList) {
-                        chip.apply {
-                            isVisible = visible.contains(watch)
-                            isChecked = checked.contains(watch)
-                        }
-                    }
-                    toggleListHolder?.isGone = visible.isEmpty()
-                }
+            // Always remove before observing so scrolling past the header and back never stacks
+            // duplicate LiveData observers (which previously caused exponential re-binds & UI freezes).
+            detachObservers()
+            val owner: LifecycleOwner = itemView.findViewTreeLifecycleOwner() ?: return
+            isObserversAttached = true
+            viewModel.preview.observe(owner, previewObserver)
+            viewModel.resumeWatching.observe(owner, resumeObserver)
+            viewModel.bookmarks.observe(owner, bookmarksObserver)
+            viewModel.availableWatchStatusTypes.observe(owner, watchStatusObserver)
+            if (headProfilePic != null || alternateHeadProfilePic != null) {
+                viewModel.currentAccount.observe(owner, accountObserver)
             }
         }
     }

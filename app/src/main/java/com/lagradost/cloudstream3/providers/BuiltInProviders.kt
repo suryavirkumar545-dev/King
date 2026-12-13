@@ -12,7 +12,11 @@ object BuiltInProviders {
     private val providers: List<MainAPI> by lazy {
         listOf(
             IndianClassicCinemaProvider(),
+            PublicDomainCinemaProvider(),
+            ClassicTvShowsProvider(),
+            DocumentaryVaultProvider(),
             RareAnimeVaultProvider(),
+            HindiLiveTvProvider(),
             FreeLiveTvProvider(),
             WorldLiveSportsTvProvider(),
         )

@@ -158,11 +158,16 @@ open class HomeChildItemAdapter(
         return HomeScrollViewHolderState(binding)
     }
 
+    override fun onClearView(holder: ViewHolderState<Boolean>) {
+        clearImage(holder.view.root.findViewById(R.id.imageView))
+    }
+
     companion object {
         // The vast majority of the lag comes from creating the view
-        // This simply shares the views between all HomeChildItemAdapter
+        // This simply shares the views between all HomeChildItemAdapter.
+        // Keep bounded to 12 so recycled cards don't pin excess RAM on 1-1.5 GB Fire TV Sticks.
         val sharedPool =
-            newSharedPool { setMaxRecycledViews(CONTENT, 20) }
+            newSharedPool { setMaxRecycledViews(CONTENT, 12) }
 
         var minPosterSize: Int = 0
         var maxPosterSize: Int = 0

@@ -303,6 +303,7 @@ abstract class BaseAdapter<
         val layoutManagerStates = hashMapOf<Int, HashMap<Int, Any?>>()
         fun clearImage(image: ImageView?) {
             image?.dispose()
+            image?.setImageDrawable(null)
         }
 
         // Use the lowermost MASK_SIZE bits for the custom content,

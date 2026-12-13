@@ -120,13 +120,17 @@ open class ParentItemAdapter(
                 }
             }
 
-            homeChildRecyclerview.setLinearListLayout(
-                isHorizontal = true,
-                nextLeft = startFocus,
-                nextRight = endFocus,
-            )
+            if (homeChildRecyclerview.layoutManager == null) {
+                homeChildRecyclerview.setLinearListLayout(
+                    isHorizontal = true,
+                    nextLeft = startFocus,
+                    nextRight = endFocus,
+                )
+            }
             homeChildMoreInfo.text = info.name
 
+            // Clear previous listeners so recycled parent rows never stack duplicate scroll listeners
+            homeChildRecyclerview.clearOnScrollListeners()
             homeChildRecyclerview.addOnScrollListener(object :
                 RecyclerView.OnScrollListener() {
                 var expandCount = 0
@@ -143,14 +147,6 @@ open class ParentItemAdapter(
 
                     val count = adapter.itemCount
                     val hasNext = adapter.hasNext
-                    /*println(
-                        "scolling ${recyclerView.isRecyclerScrollable()} ${
-                            recyclerView.canScrollHorizontally(
-                                1
-                            )
-                        }"
-                    )*/
-                    //!recyclerView.canScrollHorizontally(1)
                     if (!recyclerView.isRecyclerScrollable() && hasNext && expandCount != count) {
                         expandCount = count
                         expandCallback?.invoke(name)
@@ -165,6 +161,11 @@ open class ParentItemAdapter(
                 }
             }
         }
+    }
+
+    override fun onClearView(holder: ViewHolderState<Bundle>) {
+        (holder.view as? HomepageParentBinding)?.homeChildRecyclerview?.clearOnScrollListeners()
+        super.onClearView(holder)
     }
 
     override fun onCreateContent(parent: ViewGroup): ParentItemHolder {

@@ -27,11 +27,13 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.bitmapConfig
 import coil3.request.crossfade
+import coil3.request.maxBitmapSize
 import coil3.size.Precision
+import coil3.size.Size
 import coil3.util.DebugLogger
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.USER_AGENT
-import com.lagradost.cloudstream3.network.buildDefaultClient
+import com.lagradost.cloudstream3.network.buildImageOkHttpClient
 import com.lagradost.cloudstream3.ui.settings.Globals
 import okio.Path.Companion.toOkioPath
 import java.io.File
@@ -46,16 +48,28 @@ object ImageLoader {
 
     /**
      * Upgrades known low/medium resolution movie & anime CDN URLs to crisp high/4K quality.
-     * On very low-RAM devices (e.g., 1-1.5 GB Fire TV Sticks), caps at 1280px instead of 4K original
-     * so software bitmaps do not trigger Fire OS Low Memory Killer (LMK) during video playback.
-     * Falls back automatically to the original URL if an upgraded URL fails to load.
+     * On very low-RAM devices (e.g., 1-1.5 GB Fire TV Sticks), caps at w500/UX500 (sharper than TV cards
+     * without blowing software bitmap heap or triggering GC freezes / Fire OS LMK auto-exit).
+     * On mid-range TVs, caps at w780/UX780. Falls back automatically to the original URL on error.
      */
-    internal fun upgradeTo4kImageUrl(url: String, veryLowRam: Boolean = false): String {
+    internal fun upgradeTo4kImageUrl(
+        url: String,
+        veryLowRam: Boolean = false,
+        lowRamOrTv: Boolean = veryLowRam
+    ): String {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return trimmed
         val lower = trimmed.lowercase()
-        val tmdbTarget = if (veryLowRam) "${'$'}1w1280/" else "${'$'}1original/"
-        val imdbTarget = if (veryLowRam) "._V1_FMjpg_UX1280_.${'$'}1" else "._V1_FMjpg_UX2160_.${'$'}1"
+        val tmdbTarget = when {
+            veryLowRam -> "${'$'}1w500/"
+            lowRamOrTv -> "${'$'}1w780/"
+            else -> "${'$'}1original/"
+        }
+        val imdbTarget = when {
+            veryLowRam -> "._V1_FMjpg_UX500_.${'$'}1"
+            lowRamOrTv -> "._V1_FMjpg_UX780_.${'$'}1"
+            else -> "._V1_FMjpg_UX2160_.${'$'}1"
+        }
         return when {
             lower.contains("image.tmdb.org/t/p/") ->
                 trimmed.replace(tmdbSizeRegex, tmdbTarget)
@@ -65,16 +79,16 @@ object ImageLoader {
                 trimmed.replace(imdbResizeRegex, imdbTarget)
 
             lower.contains("assets.fanart.tv/preview/") ->
-                if (veryLowRam) trimmed else trimmed.replace("/preview/", "/fanart/", ignoreCase = true)
+                if (lowRamOrTv) trimmed else trimmed.replace("/preview/", "/fanart/", ignoreCase = true)
 
             lower.contains("anilist.co/") && anilistCoverRegex.containsMatchIn(trimmed) ->
-                trimmed.replace(anilistCoverRegex, "$1large/")
+                if (veryLowRam) trimmed else trimmed.replace(anilistCoverRegex, "$1large/")
 
             lower.contains("artworks.thetvdb.com/banners/") && lower.endsWith("_t.jpg") ->
-                trimmed.dropLast(6) + ".jpg"
+                if (veryLowRam) trimmed else trimmed.dropLast(6) + ".jpg"
 
             lower.contains("cdn.myanimelist.net/images/") && malThumbRegex.containsMatchIn(trimmed) ->
-                trimmed.replace(malThumbRegex, "l.$1")
+                if (veryLowRam) trimmed else trimmed.replace(malThumbRegex, "l.$1")
 
             else -> trimmed
         }
@@ -97,28 +111,38 @@ object ImageLoader {
         val isLowRamOrTv = Globals.isLowRamOrTv(context)
         val isTvDevice = Globals.isTvDevice(context)
         val memCachePercent = when {
-            isVeryLowRam -> 0.03
-            isLowRamOrTv -> 0.05
-            else -> 0.1
+            isVeryLowRam -> 0.06
+            isLowRamOrTv -> 0.08
+            else -> 0.12
         }
         val diskCacheMaxBytes = when {
-            isVeryLowRam -> 64L * 1024 * 1024
+            isVeryLowRam -> 48L * 1024 * 1024
             isLowRamOrTv -> 128L * 1024 * 1024
             else -> 512L * 1024 * 1024
         }
         return ImageLoader.Builder(context)
-            .crossfade(if (isLowRamOrTv) 100 else 200)
-            // Use RGB_565 + INEXACT on 1-2 GB Fire TV Sticks to cut poster RAM in half and avoid LMK kills;
-            // keep full 32-bit ARGB_8888 + EXACT on phones & higher-RAM devices for ultra-crisp 4K rendering.
+            // Disable crossfade on 1-2 GB Fire TV Sticks to avoid allocating two bitmaps per transition
+            .crossfade(if (isVeryLowRam) 0 else if (isLowRamOrTv) 100 else 200)
+            // Use RGB_565 + INEXACT + strict maxBitmapSize on Fire TV Sticks to cut poster RAM and avoid LMK kills;
+            // keep full 32-bit ARGB_8888 + EXACT on phones & higher-RAM devices for crisp 4K rendering.
             .bitmapConfig(if (isVeryLowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
             .precision(if (isVeryLowRam) Precision.INEXACT else Precision.EXACT)
+            .apply {
+                when {
+                    isVeryLowRam -> maxBitmapSize(Size(960, 960))
+                    isLowRamOrTv -> maxBitmapSize(Size(1280, 1280))
+                }
+            }
             // On Android TV, hardware bitmaps share limited GPU/CMA surfaces with 1080p/4K MediaCodec decoders
             .allowHardware(SDK_INT >= 28 && !isBrokenHardware && !isTvDevice)
             .diskCachePolicy(CachePolicy.ENABLED)
             .networkCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
+                // Keep a small strong-reference LRU cache so scrolling doesn't constantly re-decode
+                // bitmaps from disk/network (which causes severe GC pauses & UI freezes on Fire TV Stick).
                 MemoryCache.Builder().maxSizePercent(context, memCachePercent)
-                    .strongReferencesEnabled(false)
+                    .strongReferencesEnabled(true)
+                    .weakReferencesEnabled(false)
                     .build()
             }
             .diskCache {
@@ -131,7 +155,7 @@ object ImageLoader {
             /** Pass interceptors with care, unnecessary passing tokens to servers
             or image hosting services causes unauthorized exceptions **/
             .components {
-                add(OkHttpNetworkFetcherFactory(callFactory = { buildDefaultClient(context) }))
+                add(OkHttpNetworkFetcherFactory(callFactory = { buildImageOkHttpClient(context) }))
                 if (isBrokenHardware) {
                     add(BitmapFactoryDecoder.Factory())
                 } // sw decoder
@@ -184,7 +208,10 @@ object ImageLoader {
 
         val rawUrl = imageData as? String
         val veryLowRam = Globals.isVeryLowRamDevice(context)
-        val upgradedUrl = rawUrl?.let { upgradeTo4kImageUrl(it, veryLowRam = veryLowRam) }
+        val lowRamOrTv = Globals.isLowRamOrTv(context)
+        val upgradedUrl = rawUrl?.let {
+            upgradeTo4kImageUrl(it, veryLowRam = veryLowRam, lowRamOrTv = lowRamOrTv)
+        }
         val finalData: Any = upgradedUrl ?: imageData
         val hasFallback = rawUrl != null && upgradedUrl != null && upgradedUrl != rawUrl
 

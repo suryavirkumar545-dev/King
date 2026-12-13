@@ -150,7 +150,8 @@ class HomeViewModel : ViewModel() {
     private val _resumeWatching = MutableLiveData<List<SearchResponse>>()
     private val _preview = MutableLiveData<Resource<Pair<Boolean, List<LoadResponse>>>>()
     private val previewResponses = CopyOnWriteArrayList<LoadResponse>()
-    private val previewResponsesAdded = mutableSetOf<String>()
+    private val previewResponsesAdded: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     val resumeWatching: LiveData<List<SearchResponse>> = _resumeWatching
     val preview: LiveData<Resource<Pair<Boolean, List<LoadResponse>>>> = _preview
@@ -261,8 +262,9 @@ class HomeViewModel : ViewModel() {
                                     "Expanded contained an item that was previously already in the list\n${list.name} = ${this.list.list}\n${newList.name} = ${newList.list}"
                                 }
 
-                                this.list.list += newList.list
-                                this.list.list.distinctBy { it.url } // just to be sure we are not adding the same shit for some reason
+                                val existingUrls = this.list.list.mapTo(HashSet()) { it.url }
+                                val uniqueNewItems = newList.list.filter { existingUrls.add(it.url) }
+                                this.list.list += uniqueNewItems
                             } ?: debugWarning {
                                 "Expanded an item not in main load named $key, current list is ${expandable.keys}"
                             }
@@ -353,6 +355,7 @@ class HomeViewModel : ViewModel() {
 
     private var addJob: Job? = null
     fun loadMoreHomeScrollResponses() {
+        if (addJob?.isActive == true) return
         addJob = ioSafe {
             updatePreviewResponses(previewResponses, previewResponsesAdded, currentShuffledList, 1)
             _preview.postValue(Resource.Success((previewResponsesAdded.size < currentShuffledList.size) to previewResponses))
@@ -418,11 +421,14 @@ class HomeViewModel : ViewModel() {
                                 context?.filterSearchResultByFilmQuality(currentList.shuffled())
                                     ?: currentList.shuffled()
 
+                            val initialPreviewCount = if (
+                                com.lagradost.cloudstream3.ui.settings.Globals.isLowRamOrTv(context)
+                            ) 3 else 6
                             updatePreviewResponses(
                                 previewResponses,
                                 previewResponsesAdded,
                                 randomItems,
-                                6
+                                initialPreviewCount
                             )
 
                             _randomItems.postValue(randomItems)
