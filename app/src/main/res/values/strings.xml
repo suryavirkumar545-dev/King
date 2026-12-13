@@ -1047,4 +1047,5 @@
     <string name="player_stream_interrupted_title">Stream Interrupted</string>
     <string name="player_retry_stream">Retry</string>
     <string name="player_exit_player">Exit</string>
+    <string name="player_keep_alive_text">Video playback active</string>
 </resources>

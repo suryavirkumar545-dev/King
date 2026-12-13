@@ -17,6 +17,7 @@ import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.safeAsync
 import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.ui.clear
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
@@ -72,11 +73,11 @@ class ExceptionHandler(
                 ps.println("Fatal exception on thread ${thread.name} ($threadId)")
                 error.printStackTrace(ps)
             }
-        } catch (_: FileNotFoundException) {
+        } catch (_: Throwable) {
         }
         try {
             onError()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
         exitProcess(1)
     }
@@ -92,6 +93,7 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
 
         ExceptionHandler(filesDir.resolve("last_error")) {
             val ctx = context ?: this
+            safe { com.lagradost.cloudstream3.services.PlayerKeepAliveService.stop(ctx) }
             val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
             val component = intent?.component ?: return@ExceptionHandler
             startActivity(Intent.makeRestartActivityTask(component))
@@ -111,18 +113,17 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         @Suppress("DEPRECATION")
-        if (level >= TRIM_MEMORY_RUNNING_LOW) {
-            safe {
-                SingletonImageLoader.get(applicationContext).memoryCache?.clear()
-            }
+        if (level >= TRIM_MEMORY_RUNNING_MODERATE) {
+            trimRuntimeCaches(
+                context = applicationContext,
+                clearLinkCache = level >= TRIM_MEMORY_RUNNING_CRITICAL
+            )
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        safe {
-            SingletonImageLoader.get(applicationContext).memoryCache?.clear()
-        }
+        trimRuntimeCaches(context = applicationContext, clearLinkCache = true)
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
@@ -132,6 +133,44 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
 
     companion object {
         var exceptionHandler: ExceptionHandler? = null
+
+        /**
+         * Proactively releases non-essential in-memory UI caches (Coil bitmaps, RecyclerView
+         * recycled ViewHolder pools, and optionally scraped link caches) to prevent Fire OS /
+         * Android TV low-memory killer (lmkd) from terminating active video playback.
+         */
+        fun trimRuntimeCaches(
+            context: Context?,
+            clearLinkCache: Boolean = false,
+            keepLinkCacheKey: Pair<String, Int>? = null
+        ) {
+            val appCtx = context?.applicationContext
+            if (appCtx != null) {
+                safe { SingletonImageLoader.get(appCtx).memoryCache?.clear() }
+            }
+            safe { com.lagradost.cloudstream3.ui.home.HomeChildItemAdapter.sharedPool.clear() }
+            safe { com.lagradost.cloudstream3.ui.home.ParentItemAdapter.sharedPool.clear() }
+            safe { com.lagradost.cloudstream3.ui.search.SearchAdapter.sharedPool.clear() }
+            safe { com.lagradost.cloudstream3.ui.result.EpisodeAdapter.sharedPool.clear() }
+            safe { com.lagradost.cloudstream3.ui.result.ActorAdaptor.sharedPool.clear() }
+            safe { com.lagradost.cloudstream3.ui.result.ImageAdapter.sharedPool.clear() }
+            safe { com.lagradost.cloudstream3.ui.settings.extensions.PluginAdapter.sharedPool.clear() }
+            if (clearLinkCache) {
+                safe {
+                    synchronized(com.lagradost.cloudstream3.ui.player.RepoLinkGenerator.cache) {
+                        if (keepLinkCacheKey != null) {
+                            val kept = com.lagradost.cloudstream3.ui.player.RepoLinkGenerator.cache[keepLinkCacheKey]
+                            com.lagradost.cloudstream3.ui.player.RepoLinkGenerator.cache.clear()
+                            if (kept != null) {
+                                com.lagradost.cloudstream3.ui.player.RepoLinkGenerator.cache[keepLinkCacheKey] = kept
+                            }
+                        } else {
+                            com.lagradost.cloudstream3.ui.player.RepoLinkGenerator.cache.clear()
+                        }
+                    }
+                }
+            }
+        }
 
         /** Use to get Activity from Context. */
         tailrec fun Context.getActivity(): Activity? {

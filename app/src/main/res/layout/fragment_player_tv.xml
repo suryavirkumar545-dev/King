@@ -7,8 +7,7 @@
     android:layout_height="match_parent"
     android:background="@android:color/black"
     android:orientation="horizontal"
-    app:backgroundTint="@android:color/black"
-    app:surface_type="texture_view">
+    app:backgroundTint="@android:color/black">
     <!--
           app:fastforward_increment="10000"
             app:rewind_increment="10000"-->
@@ -20,11 +19,13 @@
         app:auto_show="true"
         app:controller_layout_id="@layout/player_custom_layout_tv"
         app:hide_on_touch="false"
+        app:keep_content_on_player_reset="false"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:show_timeout="0" />
+        app:show_timeout="0"
+        app:surface_type="surface_view" />
 
     <FrameLayout
         android:id="@+id/player_loading_overlay"

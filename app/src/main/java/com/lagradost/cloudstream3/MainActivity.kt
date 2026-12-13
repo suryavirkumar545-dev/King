@@ -1209,12 +1209,25 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         updateLocale()
         super.onCreate(savedInstanceState)
         try {
-            if (isCastApiAvailable()) {
+            if (!com.lagradost.cloudstream3.ui.settings.Globals.isTvDevice(this) && isCastApiAvailable()) {
                 CastContext.getSharedInstance(this) { it.run() }
                     .addOnSuccessListener { mSessionManager = it.sessionManager }
             }
         } catch (t: Throwable) {
             logError(t)
+        }
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            safe {
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+                val latestExit = am?.getHistoricalProcessExitReasons(packageName, 0, 1)?.firstOrNull()
+                if (latestExit != null) {
+                    Log.i(
+                        TAG,
+                        "Previous process exit: reason=${latestExit.reason} importance=${latestExit.importance} pssKb=${latestExit.pss} rssKb=${latestExit.rss} desc=${latestExit.description}"
+                    )
+                }
+            }
         }
 
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
@@ -2054,7 +2067,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             runAutoUpdate()
         }
 
-        FcastManager().init(this, false)
+        if (!com.lagradost.cloudstream3.ui.settings.Globals.isVeryLowRamDevice(this)) {
+            FcastManager().init(this, false)
+        }
 
         APIRepository.dubStatusActive = getApiDubstatusSettings()
 

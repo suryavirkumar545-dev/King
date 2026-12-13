@@ -66,10 +66,13 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         var subtitleOffset: Long = 0
         private const val UTF_8 = "UTF-8"
         private const val TAG = "CustomDecoder"
-        private const val MAX_STORED_SUBTITLE_CUES = 4000
+        private const val MAX_STORED_SUBTITLE_CUES = 1000
         private var overrideEncoding: String? = null
         val style: SaveCaptionStyle get() = SubtitlesFragment.getCurrentSavedStyle()
         private val locationRegex = Regex("""\{\\an(\d+)\}""", RegexOption.IGNORE_CASE)
+        private val trimSpacesRegex =
+            Regex("[\u00A0\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u205F]")
+        private val controlCharsRegex = Regex("""[\p{Cntrl}\p{Cf}]""")
         val bloatRegex =
             listOf(
                 Regex(
@@ -93,10 +96,7 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         //https://emptycharacter.com/
         //https://www.fileformat.info/info/unicode/char/200b/index.htm
         fun trimStr(string: String): String {
-            return string.trimStart().trim('\uFEFF', '\u200B').replace(
-                Regex("[\u00A0\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u205F]"),
-                " "
-            )
+            return string.trimStart().trim('\uFEFF', '\u200B').replace(trimSpacesRegex, " ")
         }
 
         private fun computeDefaultLineOrPosition(@Cue.AnchorType anchor: Int) = when (anchor) {
@@ -195,36 +195,50 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
     }
 
     private var realDecoder: SubtitleParser? = null
+    private var cachedCharset: Charset? = null
+    private var detector: UniversalDetector? = null
 
     private fun getStr(byteArray: ByteArray): Pair<String, Charset> {
-        val encoding = try {
-            val encoding = overrideEncoding ?: run {
-                val detector = UniversalDetector()
-
-                detector.handleData(byteArray, 0, byteArray.size)
-                detector.dataEnd()
-
-                detector.detectedCharset // "windows-1256"
+        val forced = overrideEncoding
+        val resolvedCharset = if (forced != null) {
+            try {
+                charset(forced)
+            } catch (_: Exception) {
+                Charsets.UTF_8
             }
-
-            Log.i(
-                TAG,
-                "Detected encoding with charset $encoding and override = $overrideEncoding"
-            )
-            encoding ?: UTF_8
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to detect encoding throwing error")
-            logError(e)
-            UTF_8
+        } else {
+            cachedCharset ?: run {
+                val detected = try {
+                    val det = detector ?: UniversalDetector().also { detector = it }
+                    det.reset()
+                    // Cap scan size for huge subtitle files to keep decoding instant on low-RAM TVs
+                    val scanLen = minOf(byteArray.size, 64 * 1024)
+                    det.handleData(byteArray, 0, scanLen)
+                    det.dataEnd()
+                    det.detectedCharset
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to detect encoding", e)
+                    null
+                }
+                val cs = try {
+                    if (detected != null) charset(detected) else Charsets.UTF_8
+                } catch (_: Exception) {
+                    Charsets.UTF_8
+                }
+                // Cache detected charset for subsequent per-cue packets in the same subtitle track
+                if (detected != null || byteArray.size >= 128) {
+                    cachedCharset = cs
+                }
+                cs
+            }
         }
 
         return try {
-            val set = charset(encoding)
-            Pair(String(byteArray, set), set)
+            Pair(String(byteArray, resolvedCharset), resolvedCharset)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse using encoding $encoding")
+            Log.e(TAG, "Failed to parse using encoding $resolvedCharset")
             logError(e)
-            Pair(byteArray.decodeToString(), charset(UTF_8))
+            Pair(byteArray.decodeToString(), Charsets.UTF_8)
         }
     }
 
@@ -232,9 +246,6 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
         // This way we read the subtitle file and decide what decoder to use instead of relying fully on mimetype
 
         // First we remove all invisible characters at the start, this is an issue in some subtitle files
-        // Cntrl is control characters: https://en.wikipedia.org/wiki/Unicode_control_characters
-        // Cf is formatting characters: https://www.compart.com/en/unicode/category/Cf
-        val controlCharsRegex = Regex("""[\p{Cntrl}\p{Cf}]""")
         val trimmedText =
             data.trimStart { it.isWhitespace() || controlCharsRegex.matches(it.toString()) }
 
@@ -332,15 +343,19 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
                 return
             }
 
-            val inputString = getStr(data).first
-            Log.i(TAG, "Subtitle preview: ${inputString.take(30)}")
+            val safeOffset = offset.coerceIn(0, data.size)
+            val safeEnd = (safeOffset + length).coerceIn(safeOffset, data.size)
+            if (safeEnd <= safeOffset) return
+            val slice = if (safeOffset == 0 && safeEnd == data.size) {
+                data
+            } else {
+                data.copyOfRange(safeOffset, safeEnd)
+            }
+
+            val inputString = getStr(slice).first
             if (inputString.isNotBlank()) {
                 var str: String = trimStr(inputString)
                 realDecoder = realDecoder ?: getSubtitleParser(inputString)
-                Log.i(
-                    TAG,
-                    "Parser selected: $realDecoder"
-                )
                 realDecoder?.let { decoder ->
                     if (decoder !is SsaParser) {
                         if (currentStyle.removeBloat)
@@ -352,11 +367,11 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
                         }
                     }
                 }
-                val array = str.toByteArray()
+                val array = str.toByteArray(Charsets.UTF_8)
                 realDecoder?.parse(
                     array,
-                    minOf(array.size, offset),
-                    minOf(array.size, length),
+                    0,
+                    array.size,
                     outputOptions,
                     customOutput
                 )

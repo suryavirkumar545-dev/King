@@ -131,6 +131,7 @@ class PlayerView @JvmOverloads constructor(
         fun nextMirror() {}
         fun retryCurrentStream() {}
         fun getMaxObservedPositionMs(): Long = 0L
+        fun hasRenderedVideoFrame(): Boolean = false
         fun shouldPreventAutoPlayOnEnd(): Boolean = false
         fun onDownload(event: DownloadEvent) {}
         fun playerError(exception: Throwable) {}
@@ -498,7 +499,7 @@ class PlayerView @JvmOverloads constructor(
             null
         )
 
-        mMediaSession?.release()
+        safe { mMediaSession?.release() }
         mMediaSession = null
         exoPlayerView?.player = null
 
@@ -625,24 +626,31 @@ class PlayerView @JvmOverloads constructor(
     }
 
     private fun requestAudioFocus() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.findActivity()?.requestLocalAudioFocus(AppContextUtils.getFocusRequest())
+        safe {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.findActivity()?.requestLocalAudioFocus(AppContextUtils.getFocusRequest())
+            }
         }
     }
 
     private fun playerUpdated(player: Any?) {
         if (player is ExoPlayer) {
-            mMediaSession?.release()
-            mMediaSession = MediaSession.Builder(context, player)
-                // Ensure unique ID for concurrent players.
-                .setId(System.currentTimeMillis().toString())
-                .build()
+            safe { mMediaSession?.release() }
+            mMediaSession = null
+            safe {
+                mMediaSession = MediaSession.Builder(context, player)
+                    // Ensure unique ID for concurrent players.
+                    .setId(System.currentTimeMillis().toString())
+                    .build()
+            }
 
             // Necessary for multiple combined videos.
             @Suppress("DEPRECATION")
             exoPlayerView?.setShowMultiWindowTimeBar(true)
             exoPlayerView?.player = player
-            exoPlayerView?.performClick()
+            if (!isLayout(TV)) {
+                exoPlayerView?.performClick()
+            }
         }
         callbacks?.playerUpdated(player)
     }
@@ -667,8 +675,9 @@ class PlayerView @JvmOverloads constructor(
                     player.getPosition() ?: 0L,
                     callbacks?.getMaxObservedPositionMs() ?: 0L
                 )
-                // If playback was already underway (>15s), offer Retry instead of abruptly kicking out
-                if (currentPos > 15_000L && hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
+                val wasMidPlayback = currentPos > 10_000L || callbacks?.hasRenderedVideoFrame() == true
+                // If playback had already rendered/started, offer Retry instead of abruptly kicking out to Home
+                if (wasMidPlayback && hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
                     if (activeErrorDialog?.isShowing == true) return
                     safe {
                         activeErrorDialog = AlertDialog.Builder(hostActivity)

@@ -182,6 +182,21 @@ class CS3IPlayer : IPlayer {
     private val resetRecoveryRunnable = Runnable {
         recoveryAttempts = 0
     }
+    private val positionHeartbeatRunnable = object : Runnable {
+        override fun run() {
+            val exo = exoPlayer ?: return
+            safe {
+                if (exo.isPlaying) {
+                    val cur = exo.currentPosition
+                    if (cur > 0L) {
+                        playbackPosition = cur
+                        updatedTime(cur, PlayerEventSource.Player)
+                    }
+                    recoveryHandler.postDelayed(this, POSITION_HEARTBEAT_MS)
+                }
+            }
+        }
+    }
 
     private val subtitleHelper = PlayerSubtitleHelper()
 
@@ -208,7 +223,16 @@ class CS3IPlayer : IPlayer {
     )
 
     override fun getDuration(): Long? = exoPlayer?.duration
-    override fun getPosition(): Long? = exoPlayer?.currentPosition
+    override fun getPosition(): Long? {
+        val exoPos = exoPlayer?.currentPosition
+        return if (exoPos != null && exoPos > 0L) {
+            exoPos
+        } else if (playbackPosition > 0L) {
+            playbackPosition
+        } else {
+            exoPos
+        }
+    }
     override fun getBufferedPosition(): Long? = exoPlayer?.bufferedPosition
     override fun getAudioSessionId(): Int? = exoPlayer?.audioSessionId
     override fun getIsPlaying(): Boolean = isPlaying
@@ -684,15 +708,17 @@ class CS3IPlayer : IPlayer {
 
     companion object {
         private const val CRONET_TIMEOUT_MS = 30_000
-        private const val MAX_MID_PLAYBACK_RECOVERIES = 4
-        private const val VERY_LOW_RAM_TARGET_BUFFER_BYTES = 8 * 1024 * 1024
-        private const val VERY_LOW_RAM_BACK_BUFFER_MS = 2_000
-        private const val VERY_LOW_RAM_MIN_BUFFER_MS = 6_000
-        private const val VERY_LOW_RAM_MAX_BUFFER_MS = 12_000
-        private const val TV_TARGET_BUFFER_BYTES = 16 * 1024 * 1024
-        private const val TV_BACK_BUFFER_MS = 6_000
-        private const val TV_MIN_BUFFER_MS = 10_000
-        private const val TV_MAX_BUFFER_MS = 20_000
+        private const val MAX_MID_PLAYBACK_RECOVERIES = 5
+        private const val POSITION_HEARTBEAT_MS = 15_000L
+        private const val VERY_LOW_RAM_TARGET_BUFFER_BYTES = 5 * 1024 * 1024
+        private const val VERY_LOW_RAM_BACK_BUFFER_MS = 0
+        private const val VERY_LOW_RAM_MIN_BUFFER_MS = 4_000
+        private const val VERY_LOW_RAM_MAX_BUFFER_MS = 8_000
+        private const val VERY_LOW_RAM_DEFAULT_MAX_HEIGHT = 1080
+        private const val TV_TARGET_BUFFER_BYTES = 14 * 1024 * 1024
+        private const val TV_BACK_BUFFER_MS = 4_000
+        private const val TV_MIN_BUFFER_MS = 8_000
+        private const val TV_MAX_BUFFER_MS = 16_000
         private val cronetExecutor by lazy { Executors.newCachedThreadPool() }
         private val playerOkHttpClient by lazy {
             app.baseClient.newBuilder()
@@ -947,15 +973,19 @@ class CS3IPlayer : IPlayer {
         private fun getTrackSelector(context: Context, maxVideoHeight: Int?): TrackSelector {
             val trackSelector = DefaultTrackSelector(context)
             val isVeryLowRam = Globals.isVeryLowRamDevice(context)
+            val effectiveMaxHeight = when {
+                maxVideoHeight != null && maxVideoHeight != Int.MAX_VALUE -> maxVideoHeight
+                isVeryLowRam -> VERY_LOW_RAM_DEFAULT_MAX_HEIGHT
+                else -> Int.MAX_VALUE
+            }
             trackSelector.parameters = trackSelector.buildUponParameters()
-                // This will not force higher quality videos to fail
-                // but will make the m3u8 pick the correct preferred
-                .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight ?: Int.MAX_VALUE)
+                // Prefer <=1080p on 1-2 GB Fire TV Sticks in adaptive HLS/DASH while still
+                // allowing single-track streams rather than black-screening.
+                .setMaxVideoSize(Int.MAX_VALUE, effectiveMaxHeight)
                 .setPreferredAudioLanguage(null)
                 .apply {
-                    // On 1-2 GB Fire TV Sticks, never exceed hardware MediaCodec capabilities (prevents native OOM/crash)
                     if (isVeryLowRam) {
-                        setExceedVideoConstraintsIfNecessary(false)
+                        setExceedVideoConstraintsIfNecessary(true)
                         setExceedRendererCapabilitiesIfNecessary(false)
                     }
                 }
@@ -1824,9 +1854,11 @@ class CS3IPlayer : IPlayer {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     super.onIsPlayingChanged(isPlaying)
+                    recoveryHandler.removeCallbacks(positionHeartbeatRunnable)
                     if (isPlaying) {
                         event(RequestAudioFocusEvent())
                         onRenderFirst()
+                        recoveryHandler.postDelayed(positionHeartbeatRunnable, POSITION_HEARTBEAT_MS)
                         if (recoveryAttempts > 0) {
                             recoveryHandler.removeCallbacks(resetRecoveryRunnable)
                             recoveryHandler.postDelayed(resetRecoveryRunnable, 15_000L)

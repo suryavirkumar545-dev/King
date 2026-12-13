@@ -197,6 +197,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     private var consecutiveAutoRefreshes: Int = 0
     private var maxObservedPlaybackPosMs: Long = 0L
     private var maxObservedDurationMs: Long = 0L
+    private var hasRenderedVideoFrame: Boolean = false
     private var pendingResumePosMs: Long? = null
 
     private fun resetEpisodeRecoveryTracking() {
@@ -206,10 +207,12 @@ class GeneratorPlayer : FullScreenPlayer() {
         consecutiveAutoRefreshes = 0
         maxObservedPlaybackPosMs = 0L
         maxObservedDurationMs = 0L
+        hasRenderedVideoFrame = false
         pendingResumePosMs = null
     }
 
     override fun getMaxObservedPositionMs(): Long = maxObservedPlaybackPosMs
+    override fun hasRenderedVideoFrame(): Boolean = hasRenderedVideoFrame
 
     private var preferredAutoSelectSubtitles: String? = null // null means do nothing, "" means none
     private val allMeta: List<ResultEpisode>?
@@ -1672,15 +1675,16 @@ class GeneratorPlayer : FullScreenPlayer() {
             viewModel.forceClearCache = true
         }
 
-        // If playback was already well underway (>15s), signed streaming tokens (e.g. Castle TV / anime CDNs)
-        // commonly expire after 5-15 min across ALL mirrors fetched at episode start.
+        // If playback was already underway (>10s or at least one frame rendered), signed streaming tokens
+        // (e.g. Castle TV / anime CDNs) commonly expire after 5-15 min across ALL mirrors fetched at episode start.
         // Immediately re-fetch fresh links and resume at effectivePos instead of burning through stale mirrors
         // or kicking the user back to Home.
         val nowMs = System.currentTimeMillis()
-        val canAutoRefresh = effectivePos > 15_000L &&
+        val wasMidPlayback = effectivePos > 10_000L || hasRenderedVideoFrame
+        val canAutoRefresh = wasMidPlayback &&
             viewModel.generator != null &&
             (noMirrorsLeft || isExpiredToken) &&
-            consecutiveAutoRefreshes < 3 &&
+            consecutiveAutoRefreshes < 4 &&
             (consecutiveAutoRefreshes == 0 || nowMs - lastAutoRefreshWallTimeMs >= 8_000L)
 
         if (canAutoRefresh) {
@@ -1689,11 +1693,11 @@ class GeneratorPlayer : FullScreenPlayer() {
             consecutiveAutoRefreshes += 1
             lastAutoRefreshPosMs = effectivePos
             lastAutoRefreshWallTimeMs = nowMs
-            pendingResumePosMs = effectivePos
+            pendingResumePosMs = effectivePos.takeIf { it > 0L }
             isNextEpisode = false // Ensure loadLink resumes from effectivePos, not 0L
             Log.w(
                 TAG,
-                "Mid-episode link failed at ${effectivePos}ms (expiredToken=$isExpiredToken, noMirrors=$noMirrorsLeft, attempt=$consecutiveAutoRefreshes/3); refreshing fresh links automatically"
+                "Mid-episode link failed at ${effectivePos}ms (expiredToken=$isExpiredToken, noMirrors=$noMirrorsLeft, rendered=$hasRenderedVideoFrame, attempt=$consecutiveAutoRefreshes/4); refreshing fresh links automatically"
             )
             showToast(R.string.player_reconnecting_stream, Toast.LENGTH_SHORT)
             viewModel.loadLinks()
@@ -1775,9 +1779,9 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         val hiddenLinks = viewModel.state.sortLinks(currentQualityProfile).count { !it.shouldUseLink }
 
-        // If we were already mid-episode (>15s) and an automatic link refresh returned no links
+        // If we were already mid-episode and an automatic link refresh returned no links
         // (e.g. temporary Wi-Fi drop), show the TV-focused Retry/Exit dialog instead of abruptly exiting.
-        if (maxObservedPlaybackPosMs > 15_000L) {
+        if (maxObservedPlaybackPosMs > 10_000L || hasRenderedVideoFrame) {
             val msg = context?.getString(R.string.no_links_found_toast) ?: "No links found"
             super.playerError(com.lagradost.cloudstream3.ErrorLoadingException(msg))
             return
@@ -1819,7 +1823,16 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
         context?.let { ctx ->
             if (com.lagradost.cloudstream3.ui.settings.Globals.isLowRamOrTv(ctx)) {
-                safe { coil3.SingletonImageLoader.get(ctx.applicationContext).memoryCache?.clear() }
+                val ep = currentMeta as? ResultEpisode
+                val keepKey = if (ep != null) ep.apiName to ep.id else null
+                com.lagradost.cloudstream3.CloudStreamApp.trimRuntimeCaches(
+                    context = ctx,
+                    clearLinkCache = true,
+                    keepLinkCacheKey = keepKey
+                )
+                val title = ep?.headerName?.takeIf { it.isNotBlank() }
+                    ?: viewModel.state.generatorState?.response?.name
+                com.lagradost.cloudstream3.services.PlayerKeepAliveService.start(ctx, title)
             }
         }
         loadLink(firstAvailableLink, false)
@@ -1914,6 +1927,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun onDestroy() {
+        com.lagradost.cloudstream3.services.PlayerKeepAliveService.stop(context)
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
         super.onDestroy()
@@ -1922,6 +1936,9 @@ class GeneratorPlayer : FullScreenPlayer() {
     var maxEpisodeSet: Int? = null
     var hasRequestedStamps: Boolean = false
     override fun playerPositionChanged(position: Long, duration: Long) {
+        if (position > 0L) {
+            hasRenderedVideoFrame = true
+        }
         if (position > maxObservedPlaybackPosMs) {
             maxObservedPlaybackPosMs = position
         }
@@ -2002,7 +2019,9 @@ class GeneratorPlayer : FullScreenPlayer() {
 
         }
 
-        if (percentage >= PRELOAD_NEXT_EPISODE_PERCENTAGE) {
+        if (percentage >= PRELOAD_NEXT_EPISODE_PERCENTAGE &&
+            !com.lagradost.cloudstream3.ui.settings.Globals.isVeryLowRamDevice(context)
+        ) {
             viewModel.preLoadNextLinks()
         }
     }
@@ -2254,6 +2273,9 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun playerDimensionsLoaded(width: Int, height: Int) {
+        if (width > 0 && height > 0) {
+            hasRenderedVideoFrame = true
+        }
         super.playerDimensionsLoaded(width, height)
         setPlayerDimen(width to height)
     }
@@ -2436,12 +2458,14 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     fun exitPlayer() {
+        com.lagradost.cloudstream3.services.PlayerKeepAliveService.stop(context)
         playerHostView?.exitFullscreen()
         player.release()
         activity?.popCurrentPage()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        arguments?.getString("uuid")?.let { outState.putString("uuid", it) }
         outState.putInt("index", viewModel.episodeIndex)
         outState.putBoolean(ARG_ALLOW_COPY_LINK, allowCopyLink)
         super.onSaveInstanceState(outState)
