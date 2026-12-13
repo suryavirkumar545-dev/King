@@ -44,6 +44,21 @@ class ExceptionHandler(
 ) : Thread.UncaughtExceptionHandler {
 
     override fun uncaughtException(thread: Thread, error: Throwable) {
+        val isMainThread = thread === android.os.Looper.getMainLooper().thread
+        // Non-fatal background thread exceptions (e.g. from extensions/network workers) should not kill active TV playback
+        if (!isMainThread && error !is Error) {
+            android.util.Log.e("ExceptionHandler", "Suppressed non-fatal background crash on ${thread.name}", error)
+            try {
+                val bgFile = File(errorFile.parentFile, "last_bg_error")
+                PrintStream(bgFile).use { ps ->
+                    ps.println("Background exception on thread ${thread.name}")
+                    error.printStackTrace(ps)
+                }
+            } catch (_: Throwable) {
+            }
+            return
+        }
+
         try {
             val threadId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
                 thread.threadId()

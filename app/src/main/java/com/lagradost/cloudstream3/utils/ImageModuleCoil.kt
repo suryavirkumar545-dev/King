@@ -45,23 +45,27 @@ object ImageLoader {
     private val malThumbRegex = Regex("""t\.(jpg|webp)$""", RegexOption.IGNORE_CASE)
 
     /**
-     * Upgrades known low/medium resolution movie & anime CDN URLs to original/4K quality.
+     * Upgrades known low/medium resolution movie & anime CDN URLs to crisp high/4K quality.
+     * On very low-RAM devices (e.g., 1-1.5 GB Fire TV Sticks), caps at 1280px instead of 4K original
+     * so software bitmaps do not trigger Fire OS Low Memory Killer (LMK) during video playback.
      * Falls back automatically to the original URL if an upgraded URL fails to load.
      */
-    internal fun upgradeTo4kImageUrl(url: String): String {
+    internal fun upgradeTo4kImageUrl(url: String, veryLowRam: Boolean = false): String {
         val trimmed = url.trim()
         if (trimmed.isEmpty()) return trimmed
         val lower = trimmed.lowercase()
+        val tmdbTarget = if (veryLowRam) "${'$'}1w1280/" else "${'$'}1original/"
+        val imdbTarget = if (veryLowRam) "._V1_FMjpg_UX1280_.${'$'}1" else "._V1_FMjpg_UX2160_.${'$'}1"
         return when {
             lower.contains("image.tmdb.org/t/p/") ->
-                trimmed.replace(tmdbSizeRegex, "$1original/")
+                trimmed.replace(tmdbSizeRegex, tmdbTarget)
 
             lower.contains("media-amazon.com/images/m/") ||
                 lower.contains("ssl-images-amazon.com/images/m/") ->
-                trimmed.replace(imdbResizeRegex, "._V1_FMjpg_UX2160_.$1")
+                trimmed.replace(imdbResizeRegex, imdbTarget)
 
             lower.contains("assets.fanart.tv/preview/") ->
-                trimmed.replace("/preview/", "/fanart/", ignoreCase = true)
+                if (veryLowRam) trimmed else trimmed.replace("/preview/", "/fanart/", ignoreCase = true)
 
             lower.contains("anilist.co/") && anilistCoverRegex.containsMatchIn(trimmed) ->
                 trimmed.replace(anilistCoverRegex, "$1large/")
@@ -89,15 +93,25 @@ object ImageLoader {
 
     internal fun buildImageLoader(context: PlatformContext): ImageLoader {
         val isBrokenHardware = hasPotentialBrokenHardware()
+        val isVeryLowRam = Globals.isVeryLowRamDevice(context)
         val isLowRamOrTv = Globals.isLowRamOrTv(context)
         val isTvDevice = Globals.isTvDevice(context)
-        val memCachePercent = if (isLowRamOrTv) 0.05 else 0.1
-        val diskCacheMaxBytes = if (isLowRamOrTv) 128L * 1024 * 1024 else 512L * 1024 * 1024
+        val memCachePercent = when {
+            isVeryLowRam -> 0.03
+            isLowRamOrTv -> 0.05
+            else -> 0.1
+        }
+        val diskCacheMaxBytes = when {
+            isVeryLowRam -> 64L * 1024 * 1024
+            isLowRamOrTv -> 128L * 1024 * 1024
+            else -> 512L * 1024 * 1024
+        }
         return ImageLoader.Builder(context)
             .crossfade(if (isLowRamOrTv) 100 else 200)
-            // Full 32-bit color & exact view-size precision for ultra-crisp 4K TV & phone rendering
-            .bitmapConfig(Bitmap.Config.ARGB_8888)
-            .precision(Precision.EXACT)
+            // Use RGB_565 + INEXACT on 1-2 GB Fire TV Sticks to cut poster RAM in half and avoid LMK kills;
+            // keep full 32-bit ARGB_8888 + EXACT on phones & higher-RAM devices for ultra-crisp 4K rendering.
+            .bitmapConfig(if (isVeryLowRam) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+            .precision(if (isVeryLowRam) Precision.INEXACT else Precision.EXACT)
             // On Android TV, hardware bitmaps share limited GPU/CMA surfaces with 1080p/4K MediaCodec decoders
             .allowHardware(SDK_INT >= 28 && !isBrokenHardware && !isTvDevice)
             .diskCachePolicy(CachePolicy.ENABLED)
@@ -169,7 +183,8 @@ object ImageLoader {
         }
 
         val rawUrl = imageData as? String
-        val upgradedUrl = rawUrl?.let { upgradeTo4kImageUrl(it) }
+        val veryLowRam = Globals.isVeryLowRamDevice(context)
+        val upgradedUrl = rawUrl?.let { upgradeTo4kImageUrl(it, veryLowRam = veryLowRam) }
         val finalData: Any = upgradedUrl ?: imageData
         val hasFallback = rawUrl != null && upgradedUrl != null && upgradedUrl != rawUrl
 

@@ -361,8 +361,8 @@ class CustomDecoder(private val fallbackFormat: Format?) : SubtitleParser {
                     customOutput
                 )
             }
-        } catch (e: Exception) {
-            logError(e)
+        } catch (t: Throwable) {
+            logError(t)
         }
     }
 

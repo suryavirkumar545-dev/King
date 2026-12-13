@@ -193,6 +193,23 @@ class GeneratorPlayer : FullScreenPlayer() {
     private var isNextEpisode: Boolean = false // this is used to reset the watch time
     private var hasAutoRefreshedExpiredLinks: Boolean = false
     private var lastAutoRefreshPosMs: Long = 0L
+    private var lastAutoRefreshWallTimeMs: Long = 0L
+    private var consecutiveAutoRefreshes: Int = 0
+    private var maxObservedPlaybackPosMs: Long = 0L
+    private var maxObservedDurationMs: Long = 0L
+    private var pendingResumePosMs: Long? = null
+
+    private fun resetEpisodeRecoveryTracking() {
+        hasAutoRefreshedExpiredLinks = false
+        lastAutoRefreshPosMs = 0L
+        lastAutoRefreshWallTimeMs = 0L
+        consecutiveAutoRefreshes = 0
+        maxObservedPlaybackPosMs = 0L
+        maxObservedDurationMs = 0L
+        pendingResumePosMs = null
+    }
+
+    override fun getMaxObservedPositionMs(): Long = maxObservedPlaybackPosMs
 
     private var preferredAutoSelectSubtitles: String? = null // null means do nothing, "" means none
     private val allMeta: List<ResultEpisode>?
@@ -537,12 +554,13 @@ class GeneratorPlayer : FullScreenPlayer() {
         context?.let { ctx ->
             val (url, uri) = link
             val subtitles = viewModel.state.subtitles
+            val explicitResumePos = pendingResumePosMs?.also { pendingResumePosMs = null }
             player.loadPlayer(
                 ctx,
                 sameEpisode,
                 url,
                 uri,
-                startPosition = if (sameEpisode) null else {
+                startPosition = explicitResumePos ?: if (sameEpisode) null else {
                     if (isNextEpisode) 0L else getPos()
                 },
                 subtitles,
@@ -1631,50 +1649,80 @@ class GeneratorPlayer : FullScreenPlayer() {
                     "isPlaying=${player.getIsPlaying()}", exception
         )
 
-        val savedPos = player.getPosition() ?: 0L
-        val savedDur = player.getDuration() ?: 0L
-        if (savedPos > 0L && savedDur > 0L) {
+        val livePos = player.getPosition() ?: 0L
+        val liveDur = player.getDuration()?.takeIf { it > 0L } ?: 0L
+        if (livePos > maxObservedPlaybackPosMs) maxObservedPlaybackPosMs = livePos
+        if (liveDur > maxObservedDurationMs) maxObservedDurationMs = liveDur
+
+        val effectivePos = maxOf(livePos, maxObservedPlaybackPosMs)
+        val effectiveDur = maxOf(liveDur, maxObservedDurationMs)
+        if (effectivePos > 0L && effectiveDur > 0L) {
             DataStoreHelper.setViewPosAndResume(
                 viewModel.state.generatorState?.id,
-                savedPos,
-                savedDur,
+                effectivePos,
+                effectiveDur,
                 currentMeta,
                 nextMeta
             )
         }
 
-        if (!hasNextMirror()) {
+        val isExpiredToken = CS3IPlayer.isExpiredLinkError(exception)
+        val noMirrorsLeft = !hasNextMirror()
+        if (noMirrorsLeft) {
             viewModel.forceClearCache = true
-            // If playback was already well underway (>15s), the direct streaming token/URL likely expired
-            // mid-episode (common after 5-15 min on anime hosts). Automatically re-fetch fresh links and resume
-            // instead of kicking the user back to Home.
-            if (savedPos > 15_000L && !hasAutoRefreshedExpiredLinks && viewModel.generator != null) {
-                hasAutoRefreshedExpiredLinks = true
-                lastAutoRefreshPosMs = savedPos
-                isNextEpisode = false // Ensure loadLink resumes from savedPos via getPos(), not 0L
-                Log.w(TAG, "Mid-episode link failed at ${savedPos}ms with no mirrors left; refreshing links automatically")
-                showToast(R.string.player_reconnecting_stream, Toast.LENGTH_SHORT)
-                viewModel.loadLinks()
-                return
-            }
+        }
+
+        // If playback was already well underway (>15s), signed streaming tokens (e.g. Castle TV / anime CDNs)
+        // commonly expire after 5-15 min across ALL mirrors fetched at episode start.
+        // Immediately re-fetch fresh links and resume at effectivePos instead of burning through stale mirrors
+        // or kicking the user back to Home.
+        val nowMs = System.currentTimeMillis()
+        val canAutoRefresh = effectivePos > 15_000L &&
+            viewModel.generator != null &&
+            (noMirrorsLeft || isExpiredToken) &&
+            consecutiveAutoRefreshes < 3 &&
+            (consecutiveAutoRefreshes == 0 || nowMs - lastAutoRefreshWallTimeMs >= 8_000L)
+
+        if (canAutoRefresh) {
+            viewModel.forceClearCache = true
+            hasAutoRefreshedExpiredLinks = true
+            consecutiveAutoRefreshes += 1
+            lastAutoRefreshPosMs = effectivePos
+            lastAutoRefreshWallTimeMs = nowMs
+            pendingResumePosMs = effectivePos
+            isNextEpisode = false // Ensure loadLink resumes from effectivePos, not 0L
+            Log.w(
+                TAG,
+                "Mid-episode link failed at ${effectivePos}ms (expiredToken=$isExpiredToken, noMirrors=$noMirrorsLeft, attempt=$consecutiveAutoRefreshes/3); refreshing fresh links automatically"
+            )
+            showToast(R.string.player_reconnecting_stream, Toast.LENGTH_SHORT)
+            viewModel.loadLinks()
+            return
         }
         super.playerError(exception)
     }
 
     override fun retryCurrentStream() {
-        val savedPos = player.getPosition() ?: 0L
-        val savedDur = player.getDuration() ?: 0L
-        if (savedPos > 0L && savedDur > 0L) {
+        val livePos = player.getPosition() ?: 0L
+        val liveDur = player.getDuration()?.takeIf { it > 0L } ?: 0L
+        if (livePos > maxObservedPlaybackPosMs) maxObservedPlaybackPosMs = livePos
+        if (liveDur > maxObservedDurationMs) maxObservedDurationMs = liveDur
+
+        val effectivePos = maxOf(livePos, maxObservedPlaybackPosMs)
+        val effectiveDur = maxOf(liveDur, maxObservedDurationMs)
+        if (effectivePos > 0L && effectiveDur > 0L) {
             DataStoreHelper.setViewPosAndResume(
                 viewModel.state.generatorState?.id,
-                savedPos,
-                savedDur,
+                effectivePos,
+                effectiveDur,
                 currentMeta,
                 nextMeta
             )
         }
+        pendingResumePosMs = effectivePos.takeIf { it > 0L }
         isNextEpisode = false
         hasAutoRefreshedExpiredLinks = false
+        consecutiveAutoRefreshes = 0
         viewModel.forceClearCache = true
         showToast(R.string.player_reconnecting_stream, Toast.LENGTH_SHORT)
         if (viewModel.generator != null) {
@@ -1726,6 +1774,14 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         val hiddenLinks = viewModel.state.sortLinks(currentQualityProfile).count { !it.shouldUseLink }
+
+        // If we were already mid-episode (>15s) and an automatic link refresh returned no links
+        // (e.g. temporary Wi-Fi drop), show the TV-focused Retry/Exit dialog instead of abruptly exiting.
+        if (maxObservedPlaybackPosMs > 15_000L) {
+            val msg = context?.getString(R.string.no_links_found_toast) ?: "No links found"
+            super.playerError(com.lagradost.cloudstream3.ErrorLoadingException(msg))
+            return
+        }
 
         context?.let { ctx ->
             // Display that there are hidden links to the user.
@@ -1820,8 +1876,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun nextEpisode() {
         if (viewModel.hasNextEpisode() == true) {
             isNextEpisode = true
-            hasAutoRefreshedExpiredLinks = false
-            lastAutoRefreshPosMs = 0L
+            resetEpisodeRecoveryTracking()
             releasePlayer()
             viewModel.loadLinksNext()
         }
@@ -1830,8 +1885,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun prevEpisode() {
         if (viewModel.hasPrevEpisode() == true) {
             isNextEpisode = true
-            hasAutoRefreshedExpiredLinks = false
-            lastAutoRefreshPosMs = 0L
+            resetEpisodeRecoveryTracking()
             releasePlayer()
             viewModel.loadLinksPrev()
         }
@@ -1868,6 +1922,19 @@ class GeneratorPlayer : FullScreenPlayer() {
     var maxEpisodeSet: Int? = null
     var hasRequestedStamps: Boolean = false
     override fun playerPositionChanged(position: Long, duration: Long) {
+        if (position > maxObservedPlaybackPosMs) {
+            maxObservedPlaybackPosMs = position
+        }
+        if (duration > maxObservedDurationMs) {
+            maxObservedDurationMs = duration
+        }
+        // Once playback advances 30s+ after a link refresh, reset refresh counter so long episodes/movies
+        // with 5-minute expiring tokens can seamlessly refresh every 5 minutes without hitting a cap.
+        if ((hasAutoRefreshedExpiredLinks || consecutiveAutoRefreshes > 0) && position > lastAutoRefreshPosMs + 30_000L) {
+            hasAutoRefreshedExpiredLinks = false
+            consecutiveAutoRefreshes = 0
+        }
+
         // Don't save livestream data
         if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) return
 
@@ -1889,10 +1956,6 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
 
         val percentage = position * 100L / duration
-
-        if (hasAutoRefreshedExpiredLinks && position > lastAutoRefreshPosMs + 120_000L) {
-            hasAutoRefreshedExpiredLinks = false
-        }
 
         DataStoreHelper.setViewPosAndResume(
             viewModel.state.generatorState?.id,
@@ -2296,6 +2359,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                     { episodeClick ->
                         if (episodeClick.action == ACTION_CLICK_DEFAULT) {
                             isNextEpisode = false
+                            resetEpisodeRecoveryTracking()
                             releasePlayer()
                             playerEpisodeOverlay.isGone = true
                             episodeClick.position?.let { viewModel.loadThisEpisode(it) }

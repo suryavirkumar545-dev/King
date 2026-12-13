@@ -323,6 +323,7 @@ class CustomWebBrowserFragment : BaseFragment<FragmentCustomWebBrowserBinding>(
                 b.browserFullscreenContainer.isVisible = true
                 b.browserFullscreenContainer.removeAllViews()
                 if (view != null) b.browserFullscreenContainer.addView(view)
+                activity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
 
             override fun onHideCustomView() {
@@ -393,6 +394,7 @@ class CustomWebBrowserFragment : BaseFragment<FragmentCustomWebBrowserBinding>(
         customFullscreenCallback?.onCustomViewHidden()
         customFullscreenView = null
         customFullscreenCallback = null
+        activity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun launchInNativePlayer(stream: SniffedStream) {

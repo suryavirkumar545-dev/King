@@ -25,10 +25,19 @@ object LiveHelper {
         val liveManager = LiveManager(player)
         val listener = object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                val window = Timeline.Window()
-                timeline.getWindow(player.currentMediaItemIndex, window)
-                if (window.isDynamic) {
-                    liveManager.submitLivestreamChunk(LivestreamChunk(window.durationMs))
+                try {
+                    if (!timeline.isEmpty) {
+                        val index = player.currentMediaItemIndex
+                        if (index in 0 until timeline.windowCount) {
+                            val window = Timeline.Window()
+                            timeline.getWindow(index, window)
+                            if (window.isDynamic) {
+                                liveManager.submitLivestreamChunk(LivestreamChunk(window.durationMs))
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    // Ignore transient empty/changing timelines during error recovery or release
                 }
                 super.onTimelineChanged(timeline, reason)
             }
@@ -39,11 +48,14 @@ object LiveHelper {
                 reason: Int
             ) {
                 super.onPositionDiscontinuity(oldPosition, newPosition, reason)
-                val timeAheadOfLive = liveManager.getTimeAheadOfLive(newPosition.positionMs)
+                try {
+                    val timeAheadOfLive = liveManager.getTimeAheadOfLive(newPosition.positionMs)
 
-                // Seek back to the optimal live spot
-                if (timeAheadOfLive > 100) {
-                    player.seekTo(newPosition.positionMs - timeAheadOfLive)
+                    // Seek back to the optimal live spot
+                    if (timeAheadOfLive > 100) {
+                        player.seekTo(newPosition.positionMs - timeAheadOfLive)
+                    }
+                } catch (_: Throwable) {
                 }
             }
         }

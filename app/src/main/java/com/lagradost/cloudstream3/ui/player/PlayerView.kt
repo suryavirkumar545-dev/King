@@ -54,6 +54,7 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.player.live.LivePreviewTimeBar
+import com.lagradost.cloudstream3.ui.settings.Globals
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -129,6 +130,7 @@ class PlayerView @JvmOverloads constructor(
         fun hasNextMirror(): Boolean = false
         fun nextMirror() {}
         fun retryCurrentStream() {}
+        fun getMaxObservedPositionMs(): Long = 0L
         fun shouldPreventAutoPlayOnEnd(): Boolean = false
         fun onDownload(event: DownloadEvent) {}
         fun playerError(exception: Throwable) {}
@@ -468,8 +470,10 @@ class PlayerView @JvmOverloads constructor(
 
     fun onResume(ctx: Context) {
         player.onResume(ctx)
+        val keepAwakeOnTv = isLayout(TV) || Globals.isTvDevice(ctx)
         keepScreenOn(
-            currentPlayerStatus == CSPlayerLoading.IsPlaying ||
+            keepAwakeOnTv ||
+                currentPlayerStatus == CSPlayerLoading.IsPlaying ||
                 currentPlayerStatus == CSPlayerLoading.IsBuffering ||
                 player.getIsPlaying()
         )
@@ -574,7 +578,10 @@ class PlayerView @JvmOverloads constructor(
         val isBuffering = CSPlayerLoading.IsBuffering == isPlaying
         currentPlayerStatus = isPlaying
 
-        keepScreenOn(isPlayingRightNow || isBuffering)
+        // On TV/Fire TV Sticks, keep screen awake for the entire active player session (cleared in release())
+        // so the 5-minute Fire TV screensaver never activates during brief stalls, pauses, or stream refreshes.
+        val keepAwakeOnTv = isLayout(TV) || Globals.isTvDevice(context)
+        keepScreenOn(keepAwakeOnTv || isPlayingRightNow || isBuffering)
 
         if (isBuffering) {
             playerPausePlayHolderHolder?.isVisible = false
@@ -656,7 +663,10 @@ class PlayerView @JvmOverloads constructor(
                 callbacks?.nextMirror()
             } else {
                 val hostActivity = context.findActivity() as? FragmentActivity
-                val currentPos = player.getPosition() ?: 0L
+                val currentPos = maxOf(
+                    player.getPosition() ?: 0L,
+                    callbacks?.getMaxObservedPositionMs() ?: 0L
+                )
                 // If playback was already underway (>15s), offer Retry instead of abruptly kicking out
                 if (currentPos > 15_000L && hostActivity != null && !hostActivity.isFinishing && !hostActivity.isDestroyed) {
                     if (activeErrorDialog?.isShowing == true) return

@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /> <!-- I dont remember, probs has to do with downloads -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" /> <!-- Required by Media3 WAKE_MODE_NETWORK to keep Wi-Fi awake during TV playback -->
     <uses-permission android:name="android.permission.INTERNET" /> <!-- unless you only use cs3 as a player for downloaded stuff, you need this -->
     <uses-permission android:name="android.permission.WAKE_LOCK" /> <!-- Keeps CPU & Wi-Fi awake on Android TV during playback -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" /> <!-- Downloads -->
@@ -102,7 +103,7 @@
 
         <activity
             android:name=".ui.player.DownloadedPlayerActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|touchscreen|mcc|mnc"
             android:exported="true"
             android:resizeableActivity="true"
             android:screenOrientation="userLandscape"
@@ -156,7 +157,7 @@
         -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|touchscreen|mcc|mnc"
             android:exported="false"
             android:launchMode="singleTask"
             android:resizeableActivity="true"

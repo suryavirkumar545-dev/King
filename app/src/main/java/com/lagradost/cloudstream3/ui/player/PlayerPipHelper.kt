@@ -18,12 +18,15 @@ import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
+import com.lagradost.cloudstream3.ui.settings.Globals
 import kotlin.math.roundToInt
 
 object PlayerPipHelper {
     /** Is pip (Player in Player) supported, and enabled? */
     fun Context.isPIPPossible() : Boolean {
         return try {
+            // Android TV / Fire TV sticks do not reliably support PiP and entering PiP on overlays/screensaver kills playback
+            if (Globals.isTvDevice(this)) return false
             this.hasPIPEnabled() && this.hasPIPFeature()
         } catch (t : Throwable) {
             // While both hasPIPEnabled and hasPIPFeature should never throw, this catches it just in case

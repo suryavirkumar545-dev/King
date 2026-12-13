@@ -601,7 +601,11 @@ class CS3IPlayer : IPlayer {
         updatedTime()
 
         exoPlayer?.let { exo ->
-            playbackPosition = exo.currentPosition
+            val exoPos = exo.currentPosition
+            // Avoid clobbering a known positive resume position with 0L during an error/idle transition
+            if (exoPos > 0L || playbackPosition <= 0L) {
+                playbackPosition = exoPos
+            }
             currentWindow = exo.currentMediaItemIndex
             isPlaying = exo.isPlaying
         }
@@ -618,6 +622,7 @@ class CS3IPlayer : IPlayer {
         currentSubtitleDecoder = null
 
         exoPlayer?.apply {
+            LiveHelper.unregisterPlayer(this)
             playWhenReady = false
 
             // This may look weird, however on some TV devices the audio does not stop playing
@@ -680,22 +685,46 @@ class CS3IPlayer : IPlayer {
     companion object {
         private const val CRONET_TIMEOUT_MS = 30_000
         private const val MAX_MID_PLAYBACK_RECOVERIES = 4
-        private const val VERY_LOW_RAM_TARGET_BUFFER_BYTES = 14 * 1024 * 1024
-        private const val VERY_LOW_RAM_BACK_BUFFER_MS = 5_000
-        private const val VERY_LOW_RAM_MIN_BUFFER_MS = 10_000
-        private const val VERY_LOW_RAM_MAX_BUFFER_MS = 20_000
-        private const val TV_TARGET_BUFFER_BYTES = 20 * 1024 * 1024
-        private const val TV_BACK_BUFFER_MS = 8_000
-        private const val TV_MIN_BUFFER_MS = 12_000
-        private const val TV_MAX_BUFFER_MS = 25_000
+        private const val VERY_LOW_RAM_TARGET_BUFFER_BYTES = 8 * 1024 * 1024
+        private const val VERY_LOW_RAM_BACK_BUFFER_MS = 2_000
+        private const val VERY_LOW_RAM_MIN_BUFFER_MS = 6_000
+        private const val VERY_LOW_RAM_MAX_BUFFER_MS = 12_000
+        private const val TV_TARGET_BUFFER_BYTES = 16 * 1024 * 1024
+        private const val TV_BACK_BUFFER_MS = 6_000
+        private const val TV_MIN_BUFFER_MS = 10_000
+        private const val TV_MAX_BUFFER_MS = 20_000
         private val cronetExecutor by lazy { Executors.newCachedThreadPool() }
         private val playerOkHttpClient by lazy {
             app.baseClient.newBuilder()
+                // Video streams run for 20-180+ minutes: never apply an overall call timeout or disk HTTP cache
+                .cache(null)
+                .callTimeout(0, TimeUnit.SECONDS)
                 .connectTimeout(30, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
+                .pingInterval(20, TimeUnit.SECONDS)
+                .connectionPool(okhttp3.ConnectionPool(4, 2, TimeUnit.MINUTES))
                 .retryOnConnectionFailure(true)
                 .build()
+        }
+
+        /** Returns the HTTP status code if this exception chain contains an InvalidResponseCodeException. */
+        fun findHttpStatusCode(throwable: Throwable?): Int? {
+            var cur = throwable
+            var depth = 0
+            while (cur != null && depth++ < 8) {
+                if (cur is HttpDataSource.InvalidResponseCodeException) {
+                    return cur.responseCode
+                }
+                cur = cur.cause
+            }
+            return null
+        }
+
+        /** True when a mid-stream failure is clearly due to an expired/revoked signed URL token (401/403/410). */
+        fun isExpiredLinkError(throwable: Throwable?): Boolean {
+            val code = findHttpStatusCode(throwable) ?: return false
+            return code == 401 || code == 403 || code == 410
         }
 
         /**
@@ -917,11 +946,19 @@ class CS3IPlayer : IPlayer {
 
         private fun getTrackSelector(context: Context, maxVideoHeight: Int?): TrackSelector {
             val trackSelector = DefaultTrackSelector(context)
+            val isVeryLowRam = Globals.isVeryLowRamDevice(context)
             trackSelector.parameters = trackSelector.buildUponParameters()
                 // This will not force higher quality videos to fail
                 // but will make the m3u8 pick the correct preferred
                 .setMaxVideoSize(Int.MAX_VALUE, maxVideoHeight ?: Int.MAX_VALUE)
                 .setPreferredAudioLanguage(null)
+                .apply {
+                    // On 1-2 GB Fire TV Sticks, never exceed hardware MediaCodec capabilities (prevents native OOM/crash)
+                    if (isVeryLowRam) {
+                        setExceedVideoConstraintsIfNecessary(false)
+                        setExceedRendererCapabilitiesIfNecessary(false)
+                    }
+                }
                 .build()
             return trackSelector
         }
@@ -1175,62 +1212,64 @@ class CS3IPlayer : IPlayer {
                     val style = CustomDecoder.style
                     // Custom TextOutput to apply cue styling and rules to all subtitles
                     val customTextOutput = TextOutput { cue ->
-                        // Do not remove filterNotNull as Java typesystem is fucked
-                        val (bitmapCues, textCues) = cue.cues.toList()
-                            .partition { it.bitmap != null }
+                        safe {
+                            // Do not remove filterNotNull as Java typesystem is fucked
+                            val (bitmapCues, textCues) = cue.cues.toList()
+                                .partition { it.bitmap != null }
 
-                        val styledBitmapCues = bitmapCues.map { bitmapCue ->
-                            bitmapCue
-                                .buildUpon()
-                                .fixSubtitleAlignment()
-                                .applyStyle(style)
-                                .build()
-                        }
-
-                        // Reuse memory, to avoid many allocations
-                        val set = HashSet<CharSequence>()
-                        val buffer = StringBuilder()
-
-                        // Move cues into one single one
-                        // This is to prevent text overlap in vtt (and potentially other) subtitle files
-                        val styledTextCues = textCues.groupBy {
-                            // Groups cues which share the same positon
-                            it.lineAnchor to it.position.times(1000.0f).toInt()
-                        }.mapNotNull { (_, entries) ->
-                            set.clear()
-                            buffer.clear()
-                            var count = 0
-                            for (x in entries) {
-                                // Only allow non null text, otherwise we might have "a\n\nb"
-                                val text = x.text ?: continue
-
-                                // Prevent duplicate entries, this often happens when the subtitle file
-                                // uses multiple text lines as outlines. Most commonly found in fansubs
-                                // with fancy subtitle styling.
-                                if (!set.add(text)) {
-                                    continue
-                                }
-                                if (++count > 1) buffer.append('\n')
-
-                                // Trim to avoid weird formatting if the last line ends with a newline
-                                buffer.append(text.trim())
+                            val styledBitmapCues = bitmapCues.map { bitmapCue ->
+                                bitmapCue
+                                    .buildUpon()
+                                    .fixSubtitleAlignment()
+                                    .applyStyle(style)
+                                    .build()
                             }
 
-                            val combinedCueText = buffer.toString()
+                            // Reuse memory, to avoid many allocations
+                            val set = HashSet<CharSequence>()
+                            val buffer = StringBuilder()
 
-                            // Use the style of the first entry as the base
-                            entries
-                                .firstOrNull()
-                                ?.buildUpon()
-                                ?.setText(combinedCueText)
-                                ?.fixSubtitleAlignment()
-                                ?.applyStyle(style)
-                                ?.build()
+                            // Move cues into one single one
+                            // This is to prevent text overlap in vtt (and potentially other) subtitle files
+                            val styledTextCues = textCues.groupBy {
+                                // Groups cues which share the same positon
+                                it.lineAnchor to it.position.times(1000.0f).toInt()
+                            }.mapNotNull { (_, entries) ->
+                                set.clear()
+                                buffer.clear()
+                                var count = 0
+                                for (x in entries) {
+                                    // Only allow non null text, otherwise we might have "a\n\nb"
+                                    val text = x.text ?: continue
+
+                                    // Prevent duplicate entries, this often happens when the subtitle file
+                                    // uses multiple text lines as outlines. Most commonly found in fansubs
+                                    // with fancy subtitle styling.
+                                    if (!set.add(text)) {
+                                        continue
+                                    }
+                                    if (++count > 1) buffer.append('\n')
+
+                                    // Trim to avoid weird formatting if the last line ends with a newline
+                                    buffer.append(text.trim())
+                                }
+
+                                val combinedCueText = buffer.toString()
+
+                                // Use the style of the first entry as the base
+                                entries
+                                    .firstOrNull()
+                                    ?.buildUpon()
+                                    ?.setText(combinedCueText)
+                                    ?.fixSubtitleAlignment()
+                                    ?.applyStyle(style)
+                                    ?.build()
+                            }
+
+                            val combinedCues = styledBitmapCues + styledTextCues
+
+                            subtitleHelper.subtitleView?.setCues(combinedCues)
                         }
-
-                        val combinedCues = styledBitmapCues + styledTextCues
-
-                        subtitleHelper.subtitleView?.setCues(combinedCues)
                     }
 
                     factory.createRenderers(
@@ -1316,15 +1355,16 @@ class CS3IPlayer : IPlayer {
         val extractorFactor = UpdatedDefaultExtractorsFactory()
             .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
 
-        // Only wrap online streams with SimpleCache when disk cache is actually enabled (> 0).
-        // Wrapping with a 0-byte SimpleCache thrashes flash storage and causes CacheDataSinkException on Android TV.
+        // Only wrap online streams with SimpleCache when disk cache is actually enabled (> 0) and device is not very low-RAM.
+        // Wrapping with SimpleCache on Fire TV Sticks adds SQLite + flash thrashing and RAM overhead.
+        val effectiveSimpleCacheSize = if (Globals.isVeryLowRamDevice(context)) 0L else simpleCacheSize
         val dataSourceFactory: DataSource.Factory? = if (onlineSource == null) {
             null
-        } else if (simpleCacheSize <= 0L) {
+        } else if (effectiveSimpleCacheSize <= 0L) {
             onlineSource
         } else {
             if (simpleCache == null)
-                simpleCache = getCache(context, simpleCacheSize)
+                simpleCache = getCache(context, effectiveSimpleCacheSize)
 
             val cache = simpleCache
             if (cache != null) {
@@ -1600,10 +1640,10 @@ class CS3IPlayer : IPlayer {
                                     activeExo != null &&
                                         !activeExo.isCurrentMediaItemLive &&
                                         currentLink != null &&
-                                        dur != TIME_UNSET &&
-                                        dur > 60_000L &&
-                                        curPos > 10_000L &&
-                                        curPos < dur - 25_000L
+                                        (
+                                            (dur != TIME_UNSET && dur > 60_000L && curPos > 10_000L && curPos < dur - 25_000L) ||
+                                                (dur == TIME_UNSET && curPos > 30_000L)
+                                        )
 
                                 if (isPrematureEof) {
                                     // Many anime CDNs cut TCP streams cleanly after ~5 minutes (300s),
@@ -1689,6 +1729,8 @@ class CS3IPlayer : IPlayer {
                         else -> false
                     }
 
+                    val expiredTokenMidStream = hasStartedPlayback && isExpiredLinkError(error)
+
                     when {
                         error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> {
                             // Re-initialize player at the current live window default position.
@@ -1710,6 +1752,16 @@ class CS3IPlayer : IPlayer {
                                 activeExo?.seekToDefaultPosition()
                             }
                             activeExo?.prepare()
+                        }
+
+                        expiredTokenMidStream -> {
+                            // HTTP 401/403/410 mid-episode means the signed CDN token expired (common after ~5 min).
+                            // Do not waste 10s retrying the dead URL — preserve position and escalate immediately so GeneratorPlayer refreshes fresh links.
+                            val bestPos = maxOf(currentPos, playbackPosition)
+                            if (bestPos > 0L) playbackPosition = bestPos
+                            isPlaying = true
+                            Log.w(TAG, "Expired stream token (HTTP ${findHttpStatusCode(error)}) at ${bestPos}ms; escalating for fresh link refresh")
+                            event(ErrorEvent(error))
                         }
 
                         hasStartedPlayback && isRecoverableMidStreamError && recoveryAttempts < MAX_MID_PLAYBACK_RECOVERIES -> {
@@ -1757,6 +1809,8 @@ class CS3IPlayer : IPlayer {
                         }
 
                         else -> {
+                            val bestPos = maxOf(currentPos, playbackPosition)
+                            if (bestPos > 0L) playbackPosition = bestPos
                             event(ErrorEvent(error))
                         }
                     }
