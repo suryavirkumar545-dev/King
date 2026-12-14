@@ -108,10 +108,11 @@ android {
         // Reads local.properties
         val localProperties = gradleLocalProperties(rootDir, project.providers)
 
+        val buildDateDayMs = (System.currentTimeMillis() / 86_400_000L) * 86_400_000L
         buildConfigField(
             "long",
             "BUILD_DATE",
-            "${System.currentTimeMillis()}"
+            "${buildDateDayMs}L"
         )
         buildConfigField(
             "String",
