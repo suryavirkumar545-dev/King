@@ -339,6 +339,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
             obs.removeGestureRegionsUpdateListener(gestureRegionsListener)
         }
 
+        batchLinkExtractorSession.cancelAndDismiss(activity)
         updateUIEvent -= ::updateUI
         playerHostView?.release()
         playerBinding = null
@@ -350,6 +351,7 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         super.onDestroyView()
     }
 
+    private val batchLinkExtractorSession = BatchLinkExtractorSession()
     var loadingDialog: Dialog? = null
     var popupDialog: Dialog? = null
 
@@ -813,9 +815,25 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
                 resultEpisodes.isVisible = episodes is Resource.Success
                 resultBatchDownloadButton.isVisible =
                     episodes is Resource.Success && episodes.value.isNotEmpty()
+                resultBatchLinksButton.isVisible =
+                    episodes is Resource.Success && episodes.value.isNotEmpty()
 
                 if (episodes is Resource.Success) {
                     (resultEpisodes.adapter as? EpisodeAdapter)?.submitList(episodes.value)
+
+                    resultBatchLinksButton.setOnClickListener {
+                        val act = activity ?: return@setOnClickListener
+                        val targets = viewModel.getBatchLinkExtractionTargets()
+                        if (targets == null) {
+                            showToast(R.string.extract_no_episodes_available, Toast.LENGTH_SHORT)
+                        } else {
+                            batchLinkExtractorSession.startFlow(
+                                activity = act,
+                                scope = viewModel.viewModelScope,
+                                targets = targets
+                            )
+                        }
+                    }
 
                     // Show quality dialog with all sources
                     resultBatchDownloadButton.setOnLongClickListener {

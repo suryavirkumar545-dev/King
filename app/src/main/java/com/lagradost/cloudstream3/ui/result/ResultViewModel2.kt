@@ -2706,4 +2706,53 @@ class ResultViewModel2 : ViewModel() {
                 }
             }
         }
+
+    fun getBatchLinkExtractionTargets(): BatchExtractionTargets? {
+        val showTitle = currentResponse?.name?.takeIf { it.isNotBlank() }
+            ?: (page.value as? Resource.Success)?.value?.title?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val activeDub = currentIndex?.dubStatus ?: preferDubStatus
+        val relevantEntries = currentEpisodes.entries.filter { entry ->
+            activeDub == null || entry.key.dubStatus == activeDub
+        }.ifEmpty { currentEpisodes.entries.toList() }
+
+        val seasonGroups = relevantEntries
+            .groupBy { it.key.season }
+            .entries
+            .sortedBy { it.key }
+            .map { (seasonNum, grouped) ->
+                val sortedEps = grouped
+                    .flatMap { it.value }
+                    .distinctBy { it.data }
+                    .sortedWith(compareBy<ResultEpisode>({ it.season ?: seasonNum }, { it.episode }))
+                seasonNum to sortedEps
+            }
+            .filter { it.second.isNotEmpty() }
+
+        val currentSeasonNumber = currentIndex?.season
+        val currentSeasonEpisodes = if (currentSeasonNumber != null) {
+            seasonGroups.firstOrNull { it.first == currentSeasonNumber }?.second
+        } else {
+            null
+        } ?: (episodes.value as? Resource.Success)?.value.orEmpty()
+
+        val allSeasonsEpisodes = seasonGroups
+            .flatMap { it.second }
+            .distinctBy { it.data }
+            .ifEmpty {
+                val movieEp = (movie.value as? Resource.Success)?.value?.second
+                if (movieEp != null) listOf(movieEp) else currentSeasonEpisodes
+            }
+
+        if (allSeasonsEpisodes.isEmpty()) return null
+
+        return BatchExtractionTargets(
+            showTitle = showTitle,
+            currentSeasonNumber = currentSeasonNumber,
+            currentSeasonEpisodes = currentSeasonEpisodes.ifEmpty { allSeasonsEpisodes },
+            allSeasonsEpisodes = allSeasonsEpisodes,
+            seasonGroups = seasonGroups
+        )
+    }
 }

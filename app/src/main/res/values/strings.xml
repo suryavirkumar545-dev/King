@@ -1048,4 +1048,35 @@
     <string name="player_retry_stream">Retry</string>
     <string name="player_exit_player">Exit</string>
     <string name="player_keep_alive_text">Video playback active</string>
+
+    <!-- Batch Season / All Episodes Link Extractor -->
+    <string name="extract_all_links_short">All Links</string>
+    <string name="extract_all_links_title">Extract Season / Episode Links</string>
+    <string name="extract_scope_current_season">Current Season %1$d (%2$d Episodes)</string>
+    <string name="extract_scope_current_list">Current Episodes (%1$d Episodes)</string>
+    <string name="extract_scope_all_seasons">All Seasons — %1$d Episodes</string>
+    <string name="extract_scope_season_item">Season %1$d (%2$d Episodes)</string>
+    <string name="extract_progress_title">Extracting Streaming Links…</string>
+    <string name="extract_progress_status">Checking %1$d / %2$d • Links found: %3$d</string>
+    <string name="extract_progress_current_ep">Current: %1$s</string>
+    <string name="extract_stop_show_found">Stop &amp; Show Found</string>
+    <string name="extract_results_title">%1$s — Extracted Links</string>
+    <string name="extract_results_summary">%1$d / %2$d episodes resolved • %3$d total links</string>
+    <string name="extract_no_episodes_available">No episodes available to extract links from</string>
+    <string name="extract_no_links_found">No playable streaming links found</string>
+    <string name="extract_episode_no_link">No direct link found</string>
+    <string name="extract_copy_urls_only">Copy All URLs</string>
+    <string name="extract_copy_with_titles">Copy With Titles</string>
+    <string name="extract_save_json">Save JSON</string>
+    <string name="extract_copy_json">Copy JSON</string>
+    <string name="extract_save_m3u">Save M3U</string>
+    <string name="extract_share_links">Share</string>
+    <string name="extract_copied_urls_toast">Copied %1$d episode links to clipboard</string>
+    <string name="extract_copied_json_toast">Copied JSON for %1$d episodes to clipboard</string>
+    <string name="extract_copied_single_toast">Copied link for %1$s</string>
+    <string name="extract_saved_json_toast">Saved JSON: %1$s</string>
+    <string name="extract_save_json_failed">Could not save JSON file</string>
+    <string name="extract_saved_m3u_toast">Saved playlist: %1$s</string>
+    <string name="extract_save_m3u_failed">Could not save M3U playlist</string>
+    <string name="extract_choose_mirror_title">Choose Mirror — %1$s</string>
 </resources>

@@ -1,0 +1,328 @@
+{
+  "title": "Solo Leveling",
+  "seasons": [
+    {
+      "name": "Solo Leveling",
+      "seasonNumber": 1,
+      "episodes": [
+        {
+          "episodeNumber": 1,
+          "title": "I'm Used to It",
+          "link": "https://img.fcxmb.com/hls_mps/34487e61502e8e00249e2487898397b94beb2d7a/720/index.m3u8",
+          "link480": "https://img.hscow.com/hls_mps/34487e61502e8e00249e2487898397b94beb2d7a/480/index.m3u8",
+          "link720": "https://img.fcxmb.com/hls_mps/34487e61502e8e00249e2487898397b94beb2d7a/720/index.m3u8",
+          "link1080": "http://79e1d.a0p3.com/vod/1/2025/09/17/0e10bed332a5/233560451.mp4?wsSecret=798b2ecff4e12bc46ea00246f933567d&wsTime=6b1f7c3f",
+          "qualityLinks": {
+            "default": "https://img.fcxmb.com/hls_mps/34487e61502e8e00249e2487898397b94beb2d7a/720/index.m3u8",
+            "p480": "https://img.hscow.com/hls_mps/34487e61502e8e00249e2487898397b94beb2d7a/480/index.m3u8",
+            "p720": "https://img.fcxmb.com/hls_mps/34487e61502e8e00249e2487898397b94beb2d7a/720/index.m3u8",
+            "p1080": "http://79e1d.a0p3.com/vod/1/2025/09/17/0e10bed332a5/233560451.mp4?wsSecret=798b2ecff4e12bc46ea00246f933567d&wsTime=6b1f7c3f",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 2,
+          "title": "If I Had One More Chance",
+          "link": "https://img.hscow.com/hls_mps/d2c6e9899773b22af0e1e21cf3772036ef9d4e66/720/index.m3u8",
+          "link720": "https://img.hscow.com/hls_mps/d2c6e9899773b22af0e1e21cf3772036ef9d4e66/720/index.m3u8",
+          "link1080": "http://79e1d.a0p3.com/vod/1/2025/09/17/f1054ee54db0/240504546.mp4?wsSecret=4c2969fa2edbb4461c57372e52a80fa2&wsTime=6b1f7c83",
+          "qualityLinks": {
+            "default": "https://img.hscow.com/hls_mps/d2c6e9899773b22af0e1e21cf3772036ef9d4e66/720/index.m3u8",
+            "p480": "",
+            "p720": "https://img.hscow.com/hls_mps/d2c6e9899773b22af0e1e21cf3772036ef9d4e66/720/index.m3u8",
+            "p1080": "http://79e1d.a0p3.com/vod/1/2025/09/17/f1054ee54db0/240504546.mp4?wsSecret=4c2969fa2edbb4461c57372e52a80fa2&wsTime=6b1f7c83",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 3,
+          "title": "It's Like a Game",
+          "link": "https://img.hscow.com/hls_mps/cbcb970995ab8e5e18c8f720adc79d24db0549b3/720/index.m3u8",
+          "link720": "https://img.hscow.com/hls_mps/cbcb970995ab8e5e18c8f720adc79d24db0549b3/720/index.m3u8",
+          "link1080": "https://img.hscow.com/hls_mps/cbcb970995ab8e5e18c8f720adc79d24db0549b3/720/index.m3u8",
+          "qualityLinks": {
+            "default": "https://img.hscow.com/hls_mps/cbcb970995ab8e5e18c8f720adc79d24db0549b3/720/index.m3u8",
+            "p480": "",
+            "p720": "https://img.hscow.com/hls_mps/cbcb970995ab8e5e18c8f720adc79d24db0549b3/720/index.m3u8",
+            "p1080": "https://img.hscow.com/hls_mps/cbcb970995ab8e5e18c8f720adc79d24db0549b3/720/index.m3u8",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 4,
+          "title": "I've Gotta Get Stronger",
+          "link": "https://img.hscow.com/hls_mps/1cfaf9791e372c7798e16b159374a59bdf7f9a90/720/index.m3u8",
+          "link720": "https://img.hscow.com/hls_mps/1cfaf9791e372c7798e16b159374a59bdf7f9a90/720/index.m3u8",
+          "link1080": "https://img.hscow.com/hls_mps/1cfaf9791e372c7798e16b159374a59bdf7f9a90/720/index.m3u8",
+          "qualityLinks": {
+            "default": "https://img.hscow.com/hls_mps/1cfaf9791e372c7798e16b159374a59bdf7f9a90/720/index.m3u8",
+            "p480": "",
+            "p720": "https://img.hscow.com/hls_mps/1cfaf9791e372c7798e16b159374a59bdf7f9a90/720/index.m3u8",
+            "p1080": "https://img.hscow.com/hls_mps/1cfaf9791e372c7798e16b159374a59bdf7f9a90/720/index.m3u8",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 5,
+          "title": "A Pretty Good Deal",
+          "link": "https://img.fcxmb.com/hls_mps/2dc1f4df0743b6b29637df5e613121cda8073f72/720/index.m3u8",
+          "link720": "https://img.fcxmb.com/hls_mps/2dc1f4df0743b6b29637df5e613121cda8073f72/720/index.m3u8",
+          "link1080": "https://img.fcxmb.com/hls_mps/2dc1f4df0743b6b29637df5e613121cda8073f72/720/index.m3u8",
+          "qualityLinks": {
+            "default": "https://img.fcxmb.com/hls_mps/2dc1f4df0743b6b29637df5e613121cda8073f72/720/index.m3u8",
+            "p480": "",
+            "p720": "https://img.fcxmb.com/hls_mps/2dc1f4df0743b6b29637df5e613121cda8073f72/720/index.m3u8",
+            "p1080": "https://img.fcxmb.com/hls_mps/2dc1f4df0743b6b29637df5e613121cda8073f72/720/index.m3u8",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 6,
+          "title": "The Real Hunt Begins",
+          "link": "https://img.fcxmb.com/hls_mps/2d46706d08862b96143b73cd709d5ff065e3fd10/720/index.m3u8",
+          "link720": "https://img.fcxmb.com/hls_mps/2d46706d08862b96143b73cd709d5ff065e3fd10/720/index.m3u8",
+          "link1080": "https://img.fcxmb.com/hls_mps/2d46706d08862b96143b73cd709d5ff065e3fd10/720/index.m3u8",
+          "qualityLinks": {
+            "default": "https://img.fcxmb.com/hls_mps/2d46706d08862b96143b73cd709d5ff065e3fd10/720/index.m3u8",
+            "p480": "",
+            "p720": "https://img.fcxmb.com/hls_mps/2d46706d08862b96143b73cd709d5ff065e3fd10/720/index.m3u8",
+            "p1080": "https://img.fcxmb.com/hls_mps/2d46706d08862b96143b73cd709d5ff065e3fd10/720/index.m3u8",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 7,
+          "title": "Let's See How Far I Can Go",
+          "link": "https://img.fcxmb.com/hls_mps/03e60565a3545f294bd79df6ef31fc5aba813abd/720/index.m3u8",
+          "link720": "https://img.fcxmb.com/hls_mps/03e60565a3545f294bd79df6ef31fc5aba813abd/720/index.m3u8",
+          "link1080": "https://img.fcxmb.com/hls_mps/03e60565a3545f294bd79df6ef31fc5aba813abd/720/index.m3u8",
+          "qualityLinks": {
+            "default": "https://img.fcxmb.com/hls_mps/03e60565a3545f294bd79df6ef31fc5aba813abd/720/index.m3u8",
+            "p480": "",
+            "p720": "https://img.fcxmb.com/hls_mps/03e60565a3545f294bd79df6ef31fc5aba813abd/720/index.m3u8",
+            "p1080": "https://img.fcxmb.com/hls_mps/03e60565a3545f294bd79df6ef31fc5aba813abd/720/index.m3u8",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 8,
+          "title": "This Is Frustrating",
+          "link": "https://img.fcxmb.com/hls_mps/b0ab4f275dd72f499991d7057a913285e0a2a038/720/index.m3u8",
+          "link720": "https://img.fcxmb.com/hls_mps/b0ab4f275dd72f499991d7057a913285e0a2a038/720/index.m3u8",
+          "link1080": "https://img.fcxmb.com/hls_mps/b0ab4f275dd72f499991d7057a913285e0a2a038/720/index.m3u8",
+          "qualityLinks": {
+            "default": "https://img.fcxmb.com/hls_mps/b0ab4f275dd72f499991d7057a913285e0a2a038/720/index.m3u8",
+            "p480": "",
+            "p720": "https://img.fcxmb.com/hls_mps/b0ab4f275dd72f499991d7057a913285e0a2a038/720/index.m3u8",
+            "p1080": "https://img.fcxmb.com/hls_mps/b0ab4f275dd72f499991d7057a913285e0a2a038/720/index.m3u8",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 9,
+          "title": "You've Been Hiding Your Skills",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 10,
+          "title": "What Is This, a Picnic?",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 11,
+          "title": "A Knight Who Defends an Empty Throne",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 12,
+          "title": "Arise",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 13,
+          "title": "You Aren't E-Rank, Are You",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 14,
+          "title": "I Suppose You Aren't Aware",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 15,
+          "title": "Still a Long Way to Go",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 16,
+          "title": "I Need to Stop Faking",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 17,
+          "title": "This Is What We're Trained to Do",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 18,
+          "title": "Don't Look Down on My Guys",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 19,
+          "title": "The 10th S-Rank Hunter",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 20,
+          "title": "Looking Up Was Tiring Me Out",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 21,
+          "title": "It Was All Worth It",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 22,
+          "title": "We Need a Hero",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 23,
+          "title": "It's Going to Get Even More Intense",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 24,
+          "title": "Are You the King of Humans",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        },
+        {
+          "episodeNumber": 25,
+          "title": "On to the Next Target",
+          "link": "",
+          "qualityLinks": {
+            "default": "",
+            "p480": "",
+            "p720": "",
+            "p1080": "",
+            "p4k": ""
+          }
+        }
+      ]
+    }
+  ]
+}

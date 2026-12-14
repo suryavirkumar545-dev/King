@@ -15,6 +15,7 @@ import androidx.core.view.isInvisible
 import androidx.core.view.isVisible
 import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
@@ -72,10 +73,12 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
 ) {
 
     private lateinit var viewModel: ResultViewModel2
+    private val batchLinkExtractorSession = BatchLinkExtractorSession()
 
     override fun onDestroyView() {
         updateUIEvent -= ::updateUI
         activity?.detachBackPressedCallback(this@ResultFragmentTv.toString())
+        batchLinkExtractorSession.cancelAndDismiss(activity)
         loadingDialog?.dismissSafe(activity)
         loadingDialog = null
         popupDialog?.dismissSafe(activity)
@@ -306,7 +309,8 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                         resultBookmarkButton,
                         resultFavoriteButton,
                         resultSubscribeButton,
-                        resultSearchButton
+                        resultSearchButton,
+                        resultExtractLinksButton
                     )
                     for (requestView in views) {
                         if (!requestView.isVisible) continue
@@ -342,6 +346,7 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                 resultFavoriteButton to resultFavoriteText,
                 resultSubscribeButton to resultSubscribeText,
                 resultSearchButton to resultSearchText,
+                resultExtractLinksButton to resultExtractLinksText,
                 resultEpisodesShowButton to resultEpisodesShowText
             ).forEach { (button, text) ->
 
@@ -365,6 +370,20 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                             toggleEpisodes(false)
                         }
                     }
+                }
+            }
+
+            resultExtractLinksButton.setOnClickListener {
+                val act = activity ?: return@setOnClickListener
+                val targets = viewModel.getBatchLinkExtractionTargets()
+                if (targets == null) {
+                    CommonActivity.showToast(R.string.extract_no_episodes_available, Toast.LENGTH_SHORT)
+                } else {
+                    batchLinkExtractorSession.startFlow(
+                        activity = act,
+                        scope = viewModel.viewModelScope,
+                        targets = targets
+                    )
                 }
             }
 
@@ -522,8 +541,10 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
 
                 focusPlayButton()
                 // Stops last button right focus if it is a movie
-                if (resume.isMovie)
-                    resultSearchButton.nextFocusRightId = R.id.result_search_Button
+                if (resume.isMovie) {
+                    resultExtractLinks.isVisible = true
+                    resultExtractLinksButton.nextFocusRightId = R.id.result_extract_links_button
+                }
 
                 resultResumeSeriesText.text =
                     when {
@@ -702,12 +723,13 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                     }
 
                     resultPlayMovie.isVisible = !comingSoon && resultResumeSeries.isGone
+                    resultExtractLinks.isVisible = !comingSoon
                     if (comingSoon) {
                         resultBookmarkButton.requestFocus()
                     } else resultPlayMovieButton.requestFocus()
 
                     // Stops last button right focus
-                    resultSearchButton.nextFocusRightId = R.id.result_search_Button
+                    resultExtractLinksButton.nextFocusRightId = R.id.result_extract_links_button
                 }
             }
         }
@@ -859,7 +881,10 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                             hasLoadedEpisodesOnce = true
                             resultPlaySeries.isVisible = resultResumeSeries.isGone && !comingSoon
                             resultEpisodesShow.isVisible = true && !comingSoon
+                            resultExtractLinks.isVisible = !comingSoon
                             resultPlaySeriesButton.requestFocus()
+                        } else {
+                            resultExtractLinks.isVisible = !comingSoon
                         }
                     }
 
