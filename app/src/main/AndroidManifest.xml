@@ -168,6 +168,14 @@
             android:supportsPictureInPicture="true" />
 
         <activity
+            android:name=".ui.account.AccessGateActivity"
+            android:banner="@mipmap/ic_banner"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".ui.account.AccountSelectActivity"
             android:banner="@mipmap/ic_banner"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"

@@ -31,6 +31,9 @@ class DownloadedPlayerActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (com.lagradost.cloudstream3.ui.account.AccessGateManager.redirectIfLocked(this, intent)) {
+            return
+        }
         // Ignore same intent so the player doesnt totally
         // reload if you are playing the same thing.
         if (isSameIntent(intent)) return
@@ -53,6 +56,9 @@ class DownloadedPlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (com.lagradost.cloudstream3.ui.account.AccessGateManager.redirectIfLocked(this, intent)) {
+            return
+        }
         CommonActivity.loadThemes(this)
         CommonActivity.init(this)
         enableEdgeToEdgeCompat()

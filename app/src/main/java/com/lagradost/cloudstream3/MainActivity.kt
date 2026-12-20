@@ -645,6 +645,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
     override fun onResume() {
         super.onResume()
+        if (com.lagradost.cloudstream3.ui.account.AccessGateManager.redirectIfLocked(this)) {
+            return
+        }
         afterPluginsLoadedEvent += ::onAllPluginsLoaded
         setActivityInstance(this)
         try {
@@ -1212,6 +1215,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         setNavigationBarColorCompat(R.attr.primaryGrayBackground)
         updateLocale()
         super.onCreate(savedInstanceState)
+        if (com.lagradost.cloudstream3.ui.account.AccessGateManager.redirectIfLocked(this)) {
+            return
+        }
         try {
             if (!com.lagradost.cloudstream3.ui.settings.Globals.isTvDevice(this) && isCastApiAvailable()) {
                 CastContext.getSharedInstance(this) { it.run() }
@@ -1288,7 +1294,6 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                         R.id.result_favorite_Button,
                         R.id.result_subscribe_Button,
                         R.id.result_search_Button,
-                        R.id.result_extract_links_button,
                         R.id.result_episodes_show_button,
                     )
 

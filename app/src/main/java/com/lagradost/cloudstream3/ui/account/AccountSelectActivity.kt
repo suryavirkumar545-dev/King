@@ -48,6 +48,11 @@ class AccountSelectActivity : FragmentActivity(), BiometricCallback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        if (AccessGateManager.redirectIfLocked(this)) {
+            hasLoggedIn = false
+            return
+        }
+
         // Are we editing and coming from MainActivity?
         val isEditingFromMainActivity = intent.getBooleanExtra(
             "isEditingFromMainActivity",
