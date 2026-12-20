@@ -6,8 +6,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
 import android.view.KeyEvent
-import android.view.View
-import android.view.WindowManager
 import android.view.animation.CycleInterpolator
 import android.view.animation.TranslateAnimation
 import android.view.inputmethod.EditorInfo
@@ -43,8 +41,6 @@ class AccessGateActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Prevent screenshots/recording on the access gate screen
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         loadThemes(this)
         enableEdgeToEdgeCompat()
         setNavigationBarColorCompat(R.attr.primaryBlackBackground)
@@ -57,7 +53,7 @@ class AccessGateActivity : AppCompatActivity() {
 
         binding = ActivityAccessGateBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        fixSystemBarsPadding(binding.root, padTop = false)
+        fixSystemBarsPadding(binding.root, padTop = true, fixIme = true)
 
         // Constrain card width nicely on TV / tablets
         binding.accessGateCard.post {
